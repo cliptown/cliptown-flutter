@@ -269,6 +269,27 @@ void main() {
     expect(find.text('Clipboard capture paused'), findsOneWidget);
   });
 
+  testWidgets('desktop row expands on double click, not single click', (
+    tester,
+  ) async {
+    await _setDesktopSurface(tester);
+    final store = await createDemoStore();
+    await tester.pumpWidget(
+      ClipTownApp(store: store, runtimeKind: AppRuntimeKind.desktop),
+    );
+    await tester.pumpAndSettle();
+    final row = find.text('Deploy command');
+    final preview = find.byKey(const Key('clip-preview-expanded'));
+    await tester.tap(row);
+    await tester.pumpAndSettle();
+    expect(preview, findsNothing);
+    await tester.tap(row);
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.tap(row);
+    await tester.pumpAndSettle();
+    expect(preview, findsOneWidget);
+  });
+
   testWidgets('compact mobile viewport scrolls without layout overflow', (
     tester,
   ) async {
