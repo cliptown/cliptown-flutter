@@ -111,7 +111,7 @@ class _ClipContentPreviewState extends State<ClipContentPreview> {
           }
           return Tooltip(
             message:
-                'Click the row to make it taller and scroll the whole clip. '
+                'Expand the row to read and scroll more of the clip. '
                 'Click anywhere else to shrink it.',
             child: Text(
               text,
@@ -123,7 +123,15 @@ class _ClipContentPreviewState extends State<ClipContentPreview> {
           );
         }
 
-        final height = collapsedHeight + extra;
+        // The preview stays bounded even in a very tall window.
+        final maxHeight = (MediaQuery.sizeOf(context).height * 0.5)
+            .clamp(0.0, 480.0)
+            .toDouble();
+        final height = (collapsedHeight + extra)
+            .clamp(collapsedHeight, maxHeight < collapsedHeight
+                ? collapsedHeight
+                : maxHeight)
+            .toDouble();
         final full = painter();
         final scrollable = full.height > height;
         full.dispose();
