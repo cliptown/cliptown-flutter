@@ -14,15 +14,20 @@ void main() {
     expect(policy.open(['a', 'b', 'c', 'd', 'e', 'f']).items.length, 5);
   });
 
-  test('remote confirmation is consumed only by a valid committed selection', () {
-    final policy = const QuickPastePolicy().admittedRemoteCandidate('remote-1');
-    final snapshot = policy.open(['remote-1', 'local']);
-    expect(policy.interceptOrdinaryPaste(), isTrue);
-    expect(policy.commitSelection(snapshot, 5), same(policy));
-    final committed = policy.commitSelection(snapshot, 2);
-    expect(committed.interceptOrdinaryPaste(), isFalse);
-    expect(policy.interceptOrdinaryPaste(), isTrue);
-  });
+  test(
+    'remote confirmation is consumed only by a valid committed selection',
+    () {
+      final policy = const QuickPastePolicy().admittedRemoteCandidate(
+        'remote-1',
+      );
+      final snapshot = policy.open(['remote-1', 'local']);
+      expect(policy.interceptOrdinaryPaste(), isTrue);
+      expect(policy.commitSelection(snapshot, 5), same(policy));
+      final committed = policy.commitSelection(snapshot, 2);
+      expect(committed.interceptOrdinaryPaste(), isFalse);
+      expect(policy.interceptOrdinaryPaste(), isTrue);
+    },
+  );
 
   test('old picker cannot consume a newer remote revision', () {
     final policy = const QuickPastePolicy().admittedRemoteCandidate('r1');
