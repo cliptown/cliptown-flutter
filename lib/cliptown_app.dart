@@ -804,8 +804,21 @@ class _ClipTownHomeState extends State<ClipTownHome> {
                                         : null,
                                     onSelect: () => setState(() {
                                       _selectedIndex = clipIndex;
-                                      _expandedClipId = clip.id;
+                                      if (widget.runtimeKind !=
+                                          AppRuntimeKind.desktop) {
+                                        _expandedClipId = clip.id;
+                                      }
                                     }),
+                                    onExpand: widget.runtimeKind ==
+                                            AppRuntimeKind.desktop
+                                        ? () => setState(() {
+                                              _selectedIndex = clipIndex;
+                                              _expandedClipId =
+                                                  _expandedClipId == clip.id
+                                                      ? null
+                                                      : clip.id;
+                                            })
+                                        : null,
                                     queued: store.queuedIds.contains(clip.id),
                                     onCopy: () => _run(
                                       () => clipboardController.copy(clip),
@@ -1446,6 +1459,7 @@ class _ClipCard extends StatelessWidget {
     required this.now,
     required this.selected,
     required this.onSelect,
+    this.onExpand,
     this.extraHeight = 0,
     this.overflowExtraHeight = 0,
     this.quickCopyLabel,
@@ -1460,6 +1474,7 @@ class _ClipCard extends StatelessWidget {
   final DateTime now;
   final bool selected;
   final VoidCallback onSelect;
+  final VoidCallback? onExpand;
 
   /// Animated extra room while the row is expanded (see _ExpandingRow).
   final double extraHeight;
@@ -1487,6 +1502,7 @@ class _ClipCard extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onSelect,
+        onDoubleTap: onExpand,
         child: Padding(
           padding: const EdgeInsets.all(12),
           child: LayoutBuilder(
