@@ -3,11 +3,12 @@
 class QuickPasteSnapshot {
   QuickPasteSnapshot(Iterable<String> recent, this.surpriseVersion)
       : items = List.unmodifiable(_boundedUnique(recent));
+
   static List<String> _boundedUnique(Iterable<String> recent) {
-    final items = <String>[];
+    List<String> items = const [];
     for (final id in recent) {
       if (!items.contains(id)) {
-        items.add(id);
+        items = [...items, id];
         if (items.length == 5) break;
       }
     }
@@ -28,32 +29,24 @@ class QuickPasteSnapshot {
 }
 
 class QuickPastePolicy {
-  String? _pending;
-  String? get pending => _pending;
+  const QuickPastePolicy({this.pending});
+  final String? pending;
 
-  /// Called only after authenticated reconciliation admits a new remote
-  /// revision that would otherwise become the effective paste candidate.
-  /// The reconciler must filter replayed operations before calling this.
-  void admittedRemoteCandidate(String version) {
-    _pending = version;
-  }
+  /// Reconciliation must reject replayed operations before admission.
+  QuickPastePolicy admittedRemoteCandidate(String version) =>
+      QuickPastePolicy(pending: version);
 
-  /// An explicit local copy supersedes a remote surprise.
-  void localCopy() {
-    _pending = null;
-  }
+  QuickPastePolicy localCopy() => const QuickPastePolicy();
 
-  bool get interceptOrdinaryPaste => _pending != null;
+  bool interceptOrdinaryPaste() => pending != null;
 
   QuickPasteSnapshot open(Iterable<String> recent) =>
-      QuickPasteSnapshot(recent, _pending);
+      QuickPasteSnapshot(recent, pending);
 
-  /// Consume a confirmation only after the platform adapter has successfully
-  /// committed the selected paste. Cancel/failure never calls this method.
-  /// A later remote revision is not cleared by an older snapshot.
-  bool commitSelection(QuickPasteSnapshot snapshot, int number) {
-    if (snapshot.atNumber(number) == null) return false;
-    if (_pending == snapshot.surpriseVersion) _pending = null;
-    return true;
-  }
+  /// Call only after the platform adapter has successfully committed a paste.
+  /// Cancellation and failure leave this immutable state unchanged.
+  QuickPastePolicy commitSelection(QuickPasteSnapshot snapshot, int number) =>
+      snapshot.atNumber(number) != null && pending == snapshot.surpriseVersion
+          ? const QuickPastePolicy()
+          : this;
 }
