@@ -128,9 +128,10 @@ class _ClipContentPreviewState extends State<ClipContentPreview> {
             .clamp(0.0, 480.0)
             .toDouble();
         final height = (collapsedHeight + extra)
-            .clamp(collapsedHeight, maxHeight < collapsedHeight
-                ? collapsedHeight
-                : maxHeight)
+            .clamp(
+              collapsedHeight,
+              maxHeight < collapsedHeight ? collapsedHeight : maxHeight,
+            )
             .toDouble();
         final full = painter();
         final scrollable = full.height > height;
