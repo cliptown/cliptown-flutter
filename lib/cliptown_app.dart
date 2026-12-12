@@ -804,20 +804,21 @@ class _ClipTownHomeState extends State<ClipTownHome> {
                                         : null,
                                     onSelect: () => setState(() {
                                       _selectedIndex = clipIndex;
-                                      if (widget.runtimeKind !=
+                                      if (stateMachine.state.runtime !=
                                           AppRuntimeKind.desktop) {
                                         _expandedClipId = clip.id;
                                       }
                                     }),
-                                    onExpand: widget.runtimeKind ==
+                                    onExpand:
+                                        stateMachine.state.runtime ==
                                             AppRuntimeKind.desktop
                                         ? () => setState(() {
-                                              _selectedIndex = clipIndex;
-                                              _expandedClipId =
-                                                  _expandedClipId == clip.id
-                                                      ? null
-                                                      : clip.id;
-                                            })
+                                            _selectedIndex = clipIndex;
+                                            _expandedClipId =
+                                                _expandedClipId == clip.id
+                                                ? null
+                                                : clip.id;
+                                          })
                                         : null,
                                     queued: store.queuedIds.contains(clip.id),
                                     onCopy: () => _run(
