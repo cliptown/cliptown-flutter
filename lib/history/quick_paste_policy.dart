@@ -4,16 +4,15 @@ class QuickPasteSnapshot {
   QuickPasteSnapshot(Iterable<String> recent, this.surpriseVersion)
       : items = List.unmodifiable(_boundedUnique(recent));
 
-  static List<String> _boundedUnique(Iterable<String> recent) {
-    List<String> items = const [];
-    for (final id in recent) {
-      if (!items.contains(id)) {
-        items = [...items, id];
-        if (items.length == 5) break;
-      }
-    }
-    return items;
-  }
+  // The storage adapter supplies a finite, bounded metadata page. The
+  // accumulator never contains more than five IDs.
+  static List<String> _boundedUnique(Iterable<String> recent) =>
+      recent.fold<List<String>>(
+        const [],
+        (items, id) => items.length == 5 || items.contains(id)
+            ? items
+            : [...items, id],
+      );
 
   final List<String> items;
   final String? surpriseVersion;
