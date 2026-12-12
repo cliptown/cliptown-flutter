@@ -2,7 +2,18 @@
 /// Version tokens identify immutable clip revisions, not plaintext content.
 class QuickPasteSnapshot {
   QuickPasteSnapshot(Iterable<String> recent, this.surpriseVersion)
-      : items = List.unmodifiable(recent.toSet().take(5));
+      : items = List.unmodifiable(_boundedUnique(recent));
+  static List<String> _boundedUnique(Iterable<String> recent) {
+    final items = <String>[];
+    for (final id in recent) {
+      if (!items.contains(id)) {
+        items.add(id);
+        if (items.length == 5) break;
+      }
+    }
+    return items;
+  }
+
   final List<String> items;
   final String? surpriseVersion;
 
