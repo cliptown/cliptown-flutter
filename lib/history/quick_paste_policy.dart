@@ -2,16 +2,15 @@
 /// Version tokens identify immutable clip revisions, not plaintext content.
 class QuickPasteSnapshot {
   QuickPasteSnapshot(Iterable<String> recent, this.surpriseVersion)
-      : items = List.unmodifiable(_boundedUnique(recent));
+    : items = List.unmodifiable(_boundedUnique(recent));
 
   // The storage adapter supplies a finite, bounded metadata page. The
   // accumulator never contains more than five IDs.
   static List<String> _boundedUnique(Iterable<String> recent) =>
       recent.fold<List<String>>(
         const [],
-        (items, id) => items.length == 5 || items.contains(id)
-            ? items
-            : [...items, id],
+        (items, id) =>
+            items.length == 5 || items.contains(id) ? items : [...items, id],
       );
 
   final List<String> items;
@@ -46,6 +45,6 @@ class QuickPastePolicy {
   /// Cancellation and failure leave this immutable state unchanged.
   QuickPastePolicy commitSelection(QuickPasteSnapshot snapshot, int number) =>
       snapshot.atNumber(number) != null && pending == snapshot.surpriseVersion
-          ? const QuickPastePolicy()
-          : this;
+      ? const QuickPastePolicy()
+      : this;
 }
