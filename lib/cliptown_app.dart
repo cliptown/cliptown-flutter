@@ -1721,7 +1721,7 @@ class _ClipCard extends StatelessWidget {
                 children: <Widget>[
                   _ClipPreview(clip: clip),
                   const SizedBox(width: 12),
-                  Expanded(child: details),
+                  Expanded(child: selectableDetails),
                   ...actions,
                 ],
               );
