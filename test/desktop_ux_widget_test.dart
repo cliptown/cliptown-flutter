@@ -585,84 +585,59 @@ void main() {
     await tester.pumpAndSettle(const Duration(milliseconds: 400));
   }
 
-  testWidgets('one click only selects; a click on the selected row expands it '
-      'to the whole clip; clicking elsewhere shrinks it', (tester) async {
+  testWidgets('one click only selects; a click on the selected row opens the '
+      'clip in a modal viewer; Esc closes it', (tester) async {
     final store = await textStore(<String, int>{'top': 1, 'mid': 8});
     await _pump(tester, store: store);
     final collapsed = tester.getSize(rowCard('mid')).height;
-    expect(find.byKey(const Key('clip-preview-collapsed')), findsOneWidget);
 
     await click(tester, find.text('Note mid'));
-    expect(tester.getSize(rowCard('mid')).height, closeTo(collapsed, 0.5));
-    expect(find.byKey(const Key('clip-preview-expanded')), findsNothing);
+    expect(find.byKey(const Key('clip-viewer')), findsNothing);
 
     await click(tester, find.text('Note mid'));
-    final expanded = find.byKey(const Key('clip-preview-expanded'));
-    expect(expanded, findsOneWidget);
-    expect(tester.getSize(rowCard('mid')).height, greaterThan(collapsed + 40));
+    expect(find.byKey(const Key('clip-viewer')), findsOneWidget);
     expect(
-      tester.getSize(expanded).height,
-      lessThan(expandedPreviewMaxHeight),
-      reason: '8 lines fit: shown whole',
+      tester.getSize(rowCard('mid')).height,
+      closeTo(collapsed, 0.5),
+      reason: 'the row itself does not grow',
     );
+    final dialog = tester.widget<Dialog>(find.byKey(const Key('clip-viewer')));
+    expect(dialog.backgroundColor, clipViewerBackground);
     expect(
-      tester
-          .widget<SingleChildScrollView>(
-            find
-                .descendant(
-                  of: expanded,
-                  matching: find.byType(SingleChildScrollView),
-                )
-                .first,
-          )
-          .physics,
-      isA<NeverScrollableScrollPhysics>(),
-      reason: 'a clip that fits never scrolls inside its row',
+      find.descendant(
+        of: find.byKey(const Key('clip-viewer')),
+        matching: find.textContaining('mid line 7'),
+      ),
+      findsOneWidget,
     );
 
-    await click(tester, find.byKey(const Key('clip-search')));
-    expect(tester.getSize(rowCard('mid')).height, closeTo(collapsed, 0.5));
+    await _press(tester, LogicalKeyboardKey.escape);
+    expect(find.byKey(const Key('clip-viewer')), findsNothing);
   });
 
-  testWidgets('the selected row expands with a single click', (tester) async {
-    final store = await textStore(<String, int>{'mid': 8, 'other': 1});
-    await _pump(tester, store: store);
-    await click(tester, find.text('Note mid'));
-    expect(find.byKey(const Key('clip-preview-expanded')), findsOneWidget);
-  });
-
-  testWidgets('double-clicking an unselected row expands it', (tester) async {
-    final store = await textStore(<String, int>{'first': 1, 'mid': 8});
-    await _pump(tester, store: store);
-    await tester.tap(find.text('Note mid'));
-    await tester.pump(const Duration(milliseconds: 60));
-    await tester.tap(find.text('Note mid'));
-    await tester.pumpAndSettle();
-    expect(find.byKey(const Key('clip-preview-expanded')), findsOneWidget);
-  });
-
-  testWidgets('an expanded row keeps long lines whole: full row width, '
-      'scrolls sideways past the action icons', (tester) async {
-    final wide = List<String>.generate(
-      6,
-      (i) => 'wide line $i ${'x' * 400} END$i',
-    ).join('\n');
+  testWidgets('the viewer is 50–80% of the window wide and at most 75% high', (
+    tester,
+  ) async {
+    final wide = '${'x' * 2000} END';
     final store = ClipStore(
       repository: MemoryClipRepository(
         seed: <ClipItem>[
           ClipItem(
-            id: 'top',
+            id: 'short',
             kind: ClipKind.text,
-            title: 'Note top',
-            text: 'top',
+            title: 'Note short',
+            text: 'hi',
             createdAt: demoFixtureBase,
             lastUsedAt: demoFixtureBase,
           ),
           ClipItem(
-            id: 'wide',
+            id: 'big',
             kind: ClipKind.text,
-            title: 'Note wide',
-            text: wide,
+            title: 'Note big',
+            text: <String>[
+              wide,
+              ...List<String>.generate(300, (i) => 'line $i'),
+            ].join('\n'),
             createdAt: demoFixtureBase.subtract(const Duration(minutes: 1)),
             lastUsedAt: demoFixtureBase.subtract(const Duration(minutes: 1)),
           ),
@@ -672,126 +647,97 @@ void main() {
     );
     await store.initialize();
     await _pump(tester, store: store);
-    final collapsedPreview = tester.getRect(
-      find.byKey(const Key('clip-preview-collapsed')),
-    );
-    final actions = tester.getRect(find.byKey(const Key('actions-wide')));
-    expect(collapsedPreview.right, lessThan(actions.left));
+    const window = Size(1200, 900);
 
-    await click(tester, find.text('Note wide'));
-    await click(tester, find.text('Note wide'));
-    final expanded = find.byKey(const Key('clip-preview-expanded'));
-    expect(expanded, findsOneWidget);
-    // Below the icons, and as wide as the row (past the ⋯ button's left edge).
-    expect(tester.getRect(expanded).top, greaterThan(actions.bottom - 1));
-    expect(tester.getRect(expanded).right, greaterThan(actions.right - 1));
+    // A short clip: minimum width (50%).
+    await click(tester, find.text('Note short'));
+    final small = tester.getSize(find.byKey(const Key('clip-viewer-panel')));
+    expect(small.width, closeTo(window.width * 0.5, 1));
+    await _press(tester, LogicalKeyboardKey.escape);
 
-    final horizontal = find.byKey(const Key('clip-preview-horizontal'));
-    expect(
-      tester.widget<SingleChildScrollView>(horizontal).physics,
-      isNot(isA<NeverScrollableScrollPhysics>()),
-    );
-    final text = tester.widget<Text>(
-      find.descendant(of: horizontal, matching: find.byType(Text)),
-    );
-    expect(text.softWrap, isFalse, reason: 'long lines are not wrapped');
+    // A huge clip: capped at 80% wide and 75% high, scrolls both ways.
+    await click(tester, find.text('Note big'));
+    await click(tester, find.text('Note big'));
+    final big = tester.getSize(find.byKey(const Key('clip-viewer-panel')));
+    expect(big.width, closeTo(window.width * 0.8, 1));
+    expect(big.height, lessThanOrEqualTo(window.height * 0.75 + 0.5));
+    expect(big.height, greaterThan(window.height * 0.7));
 
-    final controller = tester
-        .widget<SingleChildScrollView>(horizontal)
+    final horizontal = tester
+        .widget<SingleChildScrollView>(
+          find.byKey(const Key('clip-viewer-horizontal')),
+        )
         .controller!;
-    expect(controller.offset, 0);
-    expect(find.text('Note wide'), findsOneWidget);
-    await tester.drag(expanded, const Offset(-600, 0));
-    await tester.pumpAndSettle();
-    expect(controller.offset, greaterThan(0), reason: 'scrolls sideways');
+    final vertical = tester
+        .widget<SingleChildScrollView>(
+          find.byKey(const Key('clip-viewer-vertical')),
+        )
+        .controller!;
+    final center = tester.getCenter(find.byKey(const Key('clip-viewer-panel')));
+    for (final delta in <Offset>[const Offset(0, 300), const Offset(500, 0)]) {
+      await tester.sendEventToBinding(
+        PointerScrollEvent(
+          position: center,
+          scrollDelta: delta,
+          kind: PointerDeviceKind.mouse,
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+    expect(horizontal.offset, greaterThan(0), reason: 'scrolls sideways');
+    expect(vertical.offset, greaterThan(0), reason: 'scrolls down');
   });
 
-  testWidgets('clicking another row moves the selection and shrinks the '
-      'expanded row', (tester) async {
-    final store = await textStore(<String, int>{'top': 1, 'a': 8, 'b': 8});
-    await _pump(tester, store: store);
-    final aCollapsed = tester.getSize(rowCard('a')).height;
-    await click(tester, find.text('Note a'));
-    await click(tester, find.text('Note a'));
-    expect(tester.getSize(rowCard('a')).height, greaterThan(aCollapsed));
-
-    await click(tester, find.text('Note b'));
-    expect(tester.getSize(rowCard('a')).height, closeTo(aCollapsed, 0.5));
-    expect(find.byKey(const Key('clip-preview-expanded')), findsNothing);
-    await click(tester, find.text('Note b'));
-    expect(find.byKey(const Key('clip-preview-expanded')), findsOneWidget);
-  });
-
-  testWidgets('Escape shrinks an expanded row before anything else', (
+  testWidgets('Copy in the viewer copies the clip and closes it', (
     tester,
   ) async {
     final store = await textStore(<String, int>{'top': 1, 'mid': 8});
     final h = await _pump(tester, store: store);
-    final before = tester.getSize(rowCard('mid')).height;
     await click(tester, find.text('Note mid'));
     await click(tester, find.text('Note mid'));
-    expect(tester.getSize(rowCard('mid')).height, greaterThan(before));
-    await _press(tester, LogicalKeyboardKey.escape);
-    expect(tester.getSize(rowCard('mid')).height, closeTo(before, 0.5));
-    expect(h.shell.dismissals, 0);
+    await click(tester, find.byKey(const Key('clip-viewer-copy')));
+    expect(find.byKey(const Key('clip-viewer')), findsNothing);
+    expect(h.clipboard.lastWritten?.id, 'mid');
   });
 
-  testWidgets(
-    'a long clip expands to the height cap and scrolls only inside it; the '
-    'scrollbar shows only while hovered',
-    (tester) async {
-      final store = await textStore(<String, int>{'top': 1, 'long': 80});
-      await _pump(tester, store: store);
-      expect(find.byKey(const Key('clip-preview-collapsed')), findsOneWidget);
-      final collapsedRow = tester.getSize(rowCard('long')).height;
+  testWidgets('Ctrl+C copies the selected row and hides ClipTown', (
+    tester,
+  ) async {
+    final store = await textStore(<String, int>{'top': 1, 'mid': 8});
+    final h = await _pump(tester, store: store);
+    await _press(tester, LogicalKeyboardKey.arrowDown);
+    await _press(
+      tester,
+      LogicalKeyboardKey.keyC,
+      modifier: LogicalKeyboardKey.controlLeft,
+    );
+    expect(h.clipboard.lastWritten?.id, 'mid');
+    expect(h.shell.dismissals, 1);
+  });
 
-      await click(tester, find.text('Note long'));
-      await click(tester, find.text('Note long'));
-      final expanded = find.byKey(const Key('clip-preview-expanded'));
-      expect(expanded, findsOneWidget);
-      expect(
-        tester.getSize(expanded).height,
-        closeTo(expandedPreviewMaxHeight, 0.5),
-      );
-      bool thumbShown() => tester
-          .widget<Scrollbar>(find.byKey(const Key('clip-preview-scrollbar')))
-          .thumbVisibility!;
-      expect(thumbShown(), isFalse, reason: 'not hovered yet');
-      // Expanded text uses the whole row width: it runs below and past the
-      // action icons instead of stopping at the details column.
-      expect(
-        tester.getRect(expanded).right,
-        greaterThan(
-          tester.getRect(find.byKey(const Key('actions-long'))).right - 1,
-        ),
-      );
-
-      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
-      addTearDown(mouse.removePointer);
-      await mouse.addPointer(location: tester.getCenter(expanded));
-      await tester.pumpAndSettle();
-      expect(thumbShown(), isTrue);
-
-      await tester.drag(expanded, const Offset(0, -300));
-      await tester.pumpAndSettle();
-      final scrollable = tester.state<ScrollableState>(
-        find.descendant(of: expanded, matching: find.byType(Scrollable)).first,
-      );
-      expect(scrollable.position.pixels, greaterThan(0));
-
-      await mouse.moveTo(const Offset(5, 5));
-      await tester.pumpAndSettle();
-      expect(thumbShown(), isFalse, reason: 'hidden once the cursor leaves');
-      expect(expanded, findsOneWidget, reason: 'still expanded until a click');
-
-      await click(tester, find.byKey(const Key('clip-search')));
-      expect(find.byKey(const Key('clip-preview-collapsed')), findsOneWidget);
-      expect(
-        tester.getSize(rowCard('long')).height,
-        closeTo(collapsedRow, 0.5),
-      );
-    },
-  );
+  testWidgets('Ctrl+C with text selected in search copies only that text', (
+    tester,
+  ) async {
+    final store = await textStore(<String, int>{'top': 1, 'mid': 8});
+    final h = await _pump(tester, store: store);
+    await tester.enterText(find.byKey(const Key('clip-search')), 'note');
+    await tester.pumpAndSettle();
+    final field = tester.widget<TextField>(
+      find.byKey(const Key('clip-search')),
+    );
+    field.controller!.selection = const TextSelection(
+      baseOffset: 0,
+      extentOffset: 4,
+    );
+    await tester.pump();
+    await _press(
+      tester,
+      LogicalKeyboardKey.keyC,
+      modifier: LogicalKeyboardKey.controlLeft,
+    );
+    expect(h.clipboard.lastWritten, isNull);
+    expect(h.shell.dismissals, 0);
+  });
 
   testWidgets('search stays pinned: refocusing it never scrolls the list back '
       'to the top', (tester) async {

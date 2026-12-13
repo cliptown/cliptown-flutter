@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
@@ -256,7 +257,6 @@ class _ClipTownHomeState extends State<ClipTownHome> {
   /// animation) across selection changes and lets the selection scroll into
   /// view.
   final Map<String, GlobalKey> _rowKeys = <String, GlobalKey>{};
-  String? _expandedClipId;
 
   GlobalKey _rowKeyFor(String id) => _rowKeys.putIfAbsent(id, () {
     final key = GlobalKey(debugLabel: 'clip-row');
@@ -267,10 +267,6 @@ class _ClipTownHomeState extends State<ClipTownHome> {
   final Expando<String> _rowIds = Expando<String>('clip-row-id');
 
   String? _rowIdForKey(Key key) => key is GlobalKey ? _rowIds[key] : null;
-
-  void _collapseRow(String id) {
-    if (_expandedClipId == id) setState(() => _expandedClipId = null);
-  }
 
   int _selectedIndex = 0;
   List<ClipItem> _visibleClips = const <ClipItem>[];
@@ -463,11 +459,17 @@ class _ClipTownHomeState extends State<ClipTownHome> {
     }
   }
 
+  /// Opens the whole clip in a modal viewer (item 7).
+  Future<void> _openClipViewer(ClipItem clip) => showDialog<void>(
+    context: context,
+    barrierColor: Colors.black.withValues(alpha: 0.6),
+    builder: (context) => _ClipViewerDialog(
+      clip: clip,
+      onCopy: () => _run(() => clipboardController.copy(clip)),
+    ),
+  );
+
   void _onEscape() {
-    if (_expandedClipId != null) {
-      setState(() => _expandedClipId = null);
-      return;
-    }
     if (_searchController.text.isNotEmpty) {
       _searchController.clear();
       _onQueryChanged('');
@@ -538,6 +540,22 @@ class _ClipTownHomeState extends State<ClipTownHome> {
         _copySelected,
         when: picker,
       ),
+      // Ctrl+C (and ⌘C on macOS) copies the selected row and hides ClipTown,
+      // like Enter, unless text is selected in the search field: that copy
+      // stays an ordinary text copy.
+      for (final activator in <SingleActivator>[
+        const SingleActivator(LogicalKeyboardKey.keyC, control: true),
+        if (_isApple)
+          const SingleActivator(LogicalKeyboardKey.keyC, meta: true),
+      ])
+        _KeyBinding(
+          activator,
+          _copySelected,
+          when: () =>
+              _selectedClip != null &&
+              (!_searchController.selection.isValid ||
+                  _searchController.selection.isCollapsed),
+        ),
       _KeyBinding(const SingleActivator(LogicalKeyboardKey.escape), _onEscape),
       _KeyBinding(dismissActivator, () => unawaited(desktopShell?.dismiss())),
       _KeyBinding(
@@ -765,9 +783,6 @@ class _ClipTownHomeState extends State<ClipTownHome> {
       for (final (index, clip) in clips.indexed) clip.id: index,
     };
     _rowKeys.removeWhere((id, _) => !indexById.containsKey(id));
-    if (_expandedClipId case final id? when !indexById.containsKey(id)) {
-      _expandedClipId = null;
-    }
     final selectedIndex = clips.isEmpty
         ? -1
         : _selectedIndex.clamp(0, clips.length - 1);
@@ -873,10 +888,8 @@ class _ClipTownHomeState extends State<ClipTownHome> {
                               final quickCopyLabel = clipIndex < 9
                                   ? '${_isApple ? '⌘' : 'Ctrl+'}${clipIndex + 1}'
                                   : null;
-                              return _ExpandingRow(
+                              return _MemoRow(
                                 key: _rowKeyFor(clip.id),
-                                expanded: clip.id == _expandedClipId,
-                                onCollapse: () => _collapseRow(clip.id),
                                 // Item 9: a row whose inputs did not change
                                 // reuses its widget, so a change to one clip
                                 // rebuilds one row, not the whole list.
@@ -889,11 +902,10 @@ class _ClipTownHomeState extends State<ClipTownHome> {
                                   queued,
                                   now.millisecondsSinceEpoch,
                                 ),
-                                builder: (context, expansion) => _ClipCard(
+                                builder: (context) => _ClipCard(
                                   clip: clip,
                                   now: now,
                                   selected: selected,
-                                  expansion: expansion,
                                   quickCopyLabel: quickCopyLabel,
                                   // Item 7: a click selects; a click on the
                                   // selected row expands (or shrinks) it. A
@@ -902,10 +914,7 @@ class _ClipTownHomeState extends State<ClipTownHome> {
                                   // single clicks or the row's own buttons.
                                   onSelect: () => setState(() {
                                     if (selected) {
-                                      _expandedClipId =
-                                          _expandedClipId == clip.id
-                                          ? null
-                                          : clip.id;
+                                      unawaited(_openClipViewer(clip));
                                     } else {
                                       // Resolved at tap time: a memoised row
                                       // may have moved since it was built.
@@ -1608,7 +1617,6 @@ class _ClipCard extends StatelessWidget {
     required this.now,
     required this.selected,
     required this.onSelect,
-    this.expansion = 0,
     this.quickCopyLabel,
     required this.queued,
     required this.onCopy,
@@ -1622,9 +1630,6 @@ class _ClipCard extends StatelessWidget {
   final bool selected;
   final VoidCallback onSelect;
 
-  /// Animated extra room while the row is expanded (see _ExpandingRow).
-  /// Expansion progress of the content preview, 0..1 (item 7).
-  final double expansion;
   final String? quickCopyLabel;
   final bool queued;
   final VoidCallback onCopy;
@@ -1652,15 +1657,9 @@ class _ClipCard extends StatelessWidget {
           padding: const EdgeInsets.all(12),
           child: LayoutBuilder(
             builder: (context, constraints) {
-              // Expanded (double-click), the text leaves the column beside the
-              // action icons and takes the whole row width below them, with
-              // long lines kept whole and scrollable sideways.
-              final expanded = expansion > 0;
               final preview = ClipContentPreview(
                 key: Key('clip-preview-${clip.id}'),
                 text: clip.summary,
-                expansion: expansion,
-                wrapWhenExpanded: false,
                 style: clip.kind == ClipKind.code
                     ? const TextStyle(fontFamily: 'monospace')
                     : null,
@@ -1674,10 +1673,8 @@ class _ClipCard extends StatelessWidget {
                     style: Theme.of(context).textTheme.titleMedium,
                   ),
                   const SizedBox(height: 4),
-                  if (!expanded) ...<Widget>[
-                    preview,
-                    const SizedBox(height: 8),
-                  ],
+                  preview,
+                  const SizedBox(height: 8),
                   Wrap(
                     spacing: 6,
                     runSpacing: 4,
@@ -1833,10 +1830,6 @@ class _ClipCard extends StatelessWidget {
                         Expanded(child: details),
                       ],
                     ),
-                    if (expanded) ...<Widget>[
-                      const SizedBox(height: 8),
-                      preview,
-                    ],
                     const SizedBox(height: 4),
                     Align(
                       alignment: Alignment.centerRight,
@@ -1845,7 +1838,7 @@ class _ClipCard extends StatelessWidget {
                   ],
                 );
               }
-              final row = Row(
+              return Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
                   _ClipPreview(clip: clip),
@@ -1853,11 +1846,6 @@ class _ClipCard extends StatelessWidget {
                   Expanded(child: details),
                   ...actions,
                 ],
-              );
-              if (!expanded) return row;
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[row, const SizedBox(height: 8), preview],
               );
             },
           ),
@@ -2152,59 +2140,201 @@ class _AppTitle extends StatelessWidget {
   );
 }
 
-/// A history row that can expand to show its whole clip (item 7), and that
-/// reuses its built widget while its inputs are unchanged (item 9).
+/// A history row that reuses its built widget while its inputs are unchanged
+/// (item 9).
 ///
-/// [memoKey] captures everything the row renders (the immutable clip, its
-/// index, selection, queue state and the minute used for relative times).
-/// When the list rebuilds for an unrelated change, the row returns the same
-/// widget instance and Flutter skips its subtree.
-class _ExpandingRow extends StatefulWidget {
-  const _ExpandingRow({
-    super.key,
-    required this.expanded,
-    required this.onCollapse,
-    required this.memoKey,
-    required this.builder,
-  });
+/// [memoKey] captures everything the row renders (the immutable clip,
+/// selection, queue state and the minute used for relative times). When the
+/// list rebuilds for an unrelated change, the row returns the same widget
+/// instance and Flutter skips its subtree.
+class _MemoRow extends StatefulWidget {
+  const _MemoRow({super.key, required this.memoKey, required this.builder});
 
-  final bool expanded;
-  final VoidCallback onCollapse;
   final Object memoKey;
-  final Widget Function(BuildContext context, double expansion) builder;
+  final WidgetBuilder builder;
 
   @override
-  State<_ExpandingRow> createState() => _ExpandingRowState();
+  State<_MemoRow> createState() => _MemoRowState();
 }
 
-class _ExpandingRowState extends State<_ExpandingRow> {
+class _MemoRowState extends State<_MemoRow> {
   Object? _cachedKey;
-  double _cachedExpansion = -1;
   Widget? _cached;
 
-  Widget _build(BuildContext context, double expansion) {
+  @override
+  Widget build(BuildContext context) {
     final cached = _cached;
-    if (cached != null &&
-        expansion == _cachedExpansion &&
-        _cachedKey == widget.memoKey) {
-      return cached;
-    }
+    if (cached != null && _cachedKey == widget.memoKey) return cached;
     _cachedKey = widget.memoKey;
-    _cachedExpansion = expansion;
-    return _cached = widget.builder(context, expansion);
+    return _cached = widget.builder(context);
+  }
+}
+
+/// Background of the clip viewer: lighter and bluer than the rows and the
+/// page, so the open clip stands out from the dimmed history behind it.
+const Color clipViewerBackground = Color(0xff1d3358);
+
+/// The whole clip in a modal (item 7), opened by a double-click or a click on
+/// the selected row. Sized to its content between 50% and 80% of the window
+/// width, and at most 75% of its height; long lines stay whole and the text
+/// scrolls down and sideways. Esc or a click outside closes it.
+class _ClipViewerDialog extends StatefulWidget {
+  const _ClipViewerDialog({required this.clip, required this.onCopy});
+
+  final ClipItem clip;
+  final VoidCallback onCopy;
+
+  @override
+  State<_ClipViewerDialog> createState() => _ClipViewerDialogState();
+}
+
+class _ClipViewerDialogState extends State<_ClipViewerDialog> {
+  final ScrollController _vertical = ScrollController();
+  final ScrollController _horizontal = ScrollController();
+
+  @override
+  void dispose() {
+    _vertical.dispose();
+    _horizontal.dispose();
+    super.dispose();
+  }
+
+  String get _text {
+    final text = widget.clip.text ?? widget.clip.summary;
+    if (text.length <= maxPreviewCharacters) return text;
+    final cut = safePreviewCut(text, maxPreviewCharacters);
+    return '${text.substring(0, cut)}\n… ${text.length - cut} more characters '
+        '(copy the clip to get all of it)';
   }
 
   @override
   Widget build(BuildContext context) {
-    return TapRegion(
-      onTapOutside: (_) {
-        if (widget.expanded) widget.onCollapse();
-      },
-      child: TweenAnimationBuilder<double>(
-        tween: Tween<double>(end: widget.expanded ? 1 : 0),
-        duration: const Duration(milliseconds: 160),
-        curve: Curves.easeOutCubic,
-        builder: (context, expansion, _) => _build(context, expansion),
+    final clip = widget.clip;
+    final theme = Theme.of(context);
+    final window = MediaQuery.sizeOf(context);
+    final minWidth = window.width * 0.5;
+    final maxWidth = window.width * 0.8;
+    final maxHeight = window.height * 0.75;
+    const padding = 20.0;
+
+    final style = theme.textTheme.bodyMedium!.merge(
+      clip.kind == ClipKind.code
+          ? const TextStyle(fontFamily: 'monospace')
+          : null,
+    );
+    final text = _text;
+    final image = clip.kind == ClipKind.image && clip.dataBase64 != null;
+    // Natural (unwrapped) width of the text decides the dialog width,
+    // clamped to 50%..80% of the window.
+    final painter = TextPainter(
+      text: TextSpan(text: text, style: style),
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+    )..layout();
+    final natural = painter.width + padding * 2 + 16;
+    painter.dispose();
+    final width = image ? maxWidth : natural.clamp(minWidth, maxWidth);
+
+    final Widget body;
+    if (image) {
+      body = Center(
+        child: Image.memory(
+          base64Decode(clip.dataBase64!),
+          fit: BoxFit.contain,
+          gaplessPlayback: true,
+        ),
+      );
+    } else {
+      body = Scrollbar(
+        controller: _vertical,
+        thumbVisibility: true,
+        child: Scrollbar(
+          key: const Key('clip-viewer-horizontal-scrollbar'),
+          controller: _horizontal,
+          thumbVisibility: true,
+          notificationPredicate: (notification) => notification.depth == 1,
+          child: SingleChildScrollView(
+            key: const Key('clip-viewer-vertical'),
+            controller: _vertical,
+            primary: false,
+            child: SingleChildScrollView(
+              key: const Key('clip-viewer-horizontal'),
+              controller: _horizontal,
+              scrollDirection: Axis.horizontal,
+              primary: false,
+              child: Padding(
+                padding: const EdgeInsets.only(right: 16, bottom: 16),
+                child: SelectableText(
+                  text,
+                  key: const Key('clip-viewer-text'),
+                  style: style,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Dialog(
+      key: const Key('clip-viewer'),
+      backgroundColor: clipViewerBackground,
+      surfaceTintColor: Colors.transparent,
+      insetPadding: EdgeInsets.zero,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(color: theme.colorScheme.primary, width: 1.5),
+      ),
+      child: ConstrainedBox(
+        key: const Key('clip-viewer-panel'),
+        constraints: BoxConstraints(
+          minWidth: width,
+          maxWidth: width,
+          maxHeight: maxHeight,
+        ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(padding, 14, padding, padding),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Text(
+                      clip.title,
+                      key: const Key('clip-viewer-title'),
+                      style: theme.textTheme.titleMedium,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  Text(
+                    '${clip.kind.label} · ${clipSizeLabel(text: clip.text, byteLength: clip.byteLength)}',
+                    style: theme.textTheme.bodySmall,
+                  ),
+                  const SizedBox(width: 8),
+                  IconButton(
+                    key: const Key('clip-viewer-copy'),
+                    tooltip: 'Copy',
+                    icon: const Icon(Icons.copy),
+                    onPressed: () {
+                      Navigator.of(context).pop();
+                      widget.onCopy();
+                    },
+                  ),
+                  IconButton(
+                    key: const Key('clip-viewer-close'),
+                    tooltip: 'Close (Esc)',
+                    icon: const Icon(Icons.close),
+                    onPressed: () => Navigator.of(context).pop(),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Flexible(child: body),
+            ],
+          ),
+        ),
       ),
     );
   }
