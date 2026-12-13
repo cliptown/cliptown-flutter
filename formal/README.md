@@ -78,3 +78,30 @@ flutter test test/app_state_machine_test.dart
 
 Java 17 or newer is required for `quint verify`; CI uses Java 21 and records the
 exact manifest, model, production reducer, adapter, tool versions, and hashes.
+
+## History data plane (`clip_history.qnt`)
+
+A second, bounded model covers the local-history state machines added with
+the plain SQLite store (item 9):
+
+- **feed merge** (`lib/history/feed/clip_feed.dart`): visible ids are unique,
+  copies of the same content collapse to one entry, a local copy always wins,
+  and nothing an unhidden source holds is lost. `test/clip_feed_test.dart`
+  replays thousands of random event sequences through the incremental Dart
+  reducer against the same from-scratch definition, and checks that batching
+  does not change the result.
+- **quick paste** (`lib/quick_paste/quick_paste_controller.dart`): the panel
+  never opens empty and offers at most five items, the selection stays in
+  range, a surprise is consumed at most once per arrival, and an arrival
+  during an open panel stays armed for the next paste.
+- **retention** (`lib/history/storage/eviction_planner.dart`): one item per
+  step, never a pinned item, and below the hard limit only items backed up to
+  both D1 and Neon retire early.
+
+```sh
+quint typecheck formal/clip_history.qnt
+quint run formal/clip_history.qnt --main clip_history \
+  --invariant clip_history_safety --max-samples 15000 --max-steps 35 --seed 0x5eed
+# Witnesses (expected to be *violated*, proving the states are reachable):
+#   surprise_consumed_reached, large_retired_reached, remote_visible_reached
+```
