@@ -33,9 +33,12 @@ bool _safePositive(Object? value) =>
 List<int> canonicalDurableClaim(Map<String, Object?> claim) {
   if (claim.length != _fields.length ||
       !_fields.every(claim.containsKey) ||
-      !['key_id', 'epoch', 'clip', 'archive'].every(
-        (k) => _matches(claim[k], r'[A-Za-z0-9_.:-]{1,128}'),
-      ) ||
+      ![
+        'key_id',
+        'epoch',
+        'clip',
+        'archive',
+      ].every((k) => _matches(claim[k], r'[A-Za-z0-9_.:-]{1,128}')) ||
       !['owner', 'digest'].every((k) => _matches(claim[k], r'[0-9a-f]{64}')) ||
       !['seq', 'bytes', 'until'].every((k) => _safePositive(claim[k]))) {
     throw const FormatException('invalid durable receipt claim');
@@ -78,7 +81,10 @@ Future<bool> verifyDurableClaim({
     }
     return await Ed25519().verify(
       canonical,
-      signature: Signature(List<int>.of(signature), publicKey: trustedPublicKey),
+      signature: Signature(
+        List<int>.of(signature),
+        publicKey: trustedPublicKey,
+      ),
     );
   } on Object {
     return false;
