@@ -6,7 +6,15 @@ import 'package:cryptography/cryptography.dart';
 /// hold and MUST NOT authorize local deletion. No issuer is configured here.
 const durableClaimDomain = 'cliptown.durable-archive-claim.v1';
 const _fields = <String>[
-  'key_id', 'epoch', 'owner', 'clip', 'seq', 'digest', 'bytes', 'archive', 'until',
+  'key_id',
+  'epoch',
+  'owner',
+  'clip',
+  'seq',
+  'digest',
+  'bytes',
+  'archive',
+  'until',
 ];
 const _binding = <String>['owner', 'clip', 'seq', 'digest', 'bytes', 'archive'];
 const _maxSafeInteger = 9007199254740991;
@@ -28,16 +36,16 @@ List<int> canonicalDurableClaim(Map<String, Object?> claim) {
       !['key_id', 'epoch', 'clip', 'archive'].every(
         (k) => _matches(claim[k], r'[A-Za-z0-9_.:-]{1,128}'),
       ) ||
-      !['owner', 'digest'].every(
-        (k) => _matches(claim[k], r'[0-9a-f]{64}'),
-      ) ||
+      !['owner', 'digest'].every((k) => _matches(claim[k], r'[0-9a-f]{64}')) ||
       !['seq', 'bytes', 'until'].every((k) => _safePositive(claim[k]))) {
     throw const FormatException('invalid durable receipt claim');
   }
-  return utf8.encode(jsonEncode(<Object?>[
-    durableClaimDomain,
-    for (final field in _fields) claim[field],
-  ]));
+  return utf8.encode(
+    jsonEncode(<Object?>[
+      durableClaimDomain,
+      for (final field in _fields) claim[field],
+    ]),
+  );
 }
 
 /// Verify an independently trusted issuer and expected ciphertext revision.
@@ -56,7 +64,8 @@ Future<bool> verifyDurableClaim({
   try {
     final snapshot = Map<String, Object?>.of(claim);
     final canonical = canonicalDurableClaim(snapshot);
-    if (now < 0 || now > _maxSafeInteger ||
+    if (now < 0 ||
+        now > _maxSafeInteger ||
         snapshot['key_id'] != trustedKeyId ||
         snapshot['epoch'] != trustedEpoch ||
         (snapshot['until'] as int) <= now ||
@@ -69,10 +78,7 @@ Future<bool> verifyDurableClaim({
     }
     return await Ed25519().verify(
       canonical,
-      signature: Signature(
-        List<int>.of(signature),
-        publicKey: trustedPublicKey,
-      ),
+      signature: Signature(List<int>.of(signature), publicKey: trustedPublicKey),
     );
   } on Object {
     return false;
