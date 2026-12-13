@@ -446,6 +446,6 @@ class ClipboardSaveStatus {
     ClipboardSaveAvailability.paused =>
       'Capture is paused. Turn capture on to save your clipboard.',
     ClipboardSaveAvailability.locked =>
-      'Encrypted history is locked, so nothing can be saved.',
+      'Local history is unavailable, so nothing can be saved.',
   };
 }

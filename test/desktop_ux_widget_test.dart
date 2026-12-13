@@ -756,7 +756,7 @@ void main() {
     expect(
       find.descendant(
         of: toast,
-        matching: find.text('Existing item moved to the top'),
+        matching: find.text('Already in history'),
       ),
       findsOneWidget,
     );
@@ -766,7 +766,7 @@ void main() {
     expect(
       find.descendant(
         of: find.byKey(const Key('capture-status-message')),
-        matching: find.text('Existing item moved to the top'),
+        matching: find.text('Already in history'),
       ),
       findsNothing,
     );

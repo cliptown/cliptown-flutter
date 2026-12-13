@@ -12,6 +12,8 @@ import '../clip_item.dart';
 import '../clip_repository.dart';
 import '../local_embedding.dart';
 import 'minilm_embedder.dart';
+import '../storage/eviction_planner.dart';
+import '../storage/local_clip_database.dart';
 
 /// A disposable local derivative index. Clipboard history and its encryption
 /// remain owned by [history]. Only clip IDs, SHA-256s and vectors are stored
@@ -21,6 +23,8 @@ final class MiniLmSemanticClipRepository
         ClipRepository,
         SemanticClipRepository,
         SemanticClipRepositoryUpdates,
+        IncrementalClipRepository,
+        FullTextClipSearch,
         ClosableClipRepository {
   MiniLmSemanticClipRepository({
     required this.history,
@@ -59,6 +63,57 @@ final class MiniLmSemanticClipRepository
     // clipboard capture fail or downgrade the existing encrypted vault.
     await history.save(clips);
     _tryReconcile(clips);
+  }
+
+  @override
+  Future<void> applyChanges({
+    required List<ClipItem> upserts,
+    required Set<String> deletedIds,
+    required List<ClipItem> current,
+  }) async {
+    final inner = history;
+    if (inner is IncrementalClipRepository) {
+      await (inner as IncrementalClipRepository).applyChanges(
+        upserts: upserts,
+        deletedIds: deletedIds,
+        current: current,
+      );
+    } else {
+      await inner.save(current);
+    }
+    _tryReconcile(current);
+  }
+
+  @override
+  Future<List<ClipItem>> loadWindow({
+    required int maxItems,
+    required int maxBytes,
+  }) async {
+    final inner = history;
+    final clips = inner is IncrementalClipRepository
+        ? await (inner as IncrementalClipRepository).loadWindow(
+            maxItems: maxItems,
+            maxBytes: maxBytes,
+          )
+        : await inner.load();
+    _tryReconcile(clips);
+    return clips;
+  }
+
+  @override
+  Future<List<Retirement>> enforceBudget(StorageBudget budget) async {
+    final inner = history;
+    return inner is IncrementalClipRepository
+        ? (inner as IncrementalClipRepository).enforceBudget(budget)
+        : const <Retirement>[];
+  }
+
+  @override
+  Future<List<ClipItem>> fullTextSearch(String query, {int limit = 50}) async {
+    final inner = history;
+    return inner is FullTextClipSearch
+        ? (inner as FullTextClipSearch).fullTextSearch(query, limit: limit)
+        : const <ClipItem>[];
   }
 
   void _tryReconcile(List<ClipItem> clips) {

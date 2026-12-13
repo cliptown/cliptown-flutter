@@ -12,9 +12,11 @@ import '../desktop/linux_desktop_entry.dart';
 import '../history/clip_item.dart';
 import '../history/clip_repository.dart';
 import '../history/text_dedupe_worker.dart';
-import '../history/sqlite_clip_repository.dart';
+import '../history/storage/local_clip_database.dart';
+import '../history/storage/legacy_import_runner.dart';
 import '../history/minilm_semantic_clip_repository.dart';
 import '../src/clip_store.dart';
+import 'memory_guard.dart';
 import '../state/app_state_machine.dart';
 
 typedef ClipTownStartup = Future<ClipTownStartupResources> Function();
@@ -29,7 +31,11 @@ final class ClipTownStartupResources {
     required this.desktopBackgroundEnabled,
     required this.desktopHotKeyEnabled,
     this.textDedupeWorker,
+    this.memoryGuard,
   });
+
+  /// Keeps resident memory under the 0.8 GB budget.
+  final MemoryGuard? memoryGuard;
 
   final ClipStore store;
   final AppStateMachine stateMachine;
@@ -43,12 +49,14 @@ final class ClipTownStartupResources {
   final TextDedupeWorker? textDedupeWorker;
 
   void disposeFlutterOwned() {
+    memoryGuard?.dispose();
     unawaited(textDedupeWorker?.dispose());
     clipboardController.dispose();
     store.dispose();
   }
 
   Future<void> disposeAll() async {
+    memoryGuard?.dispose();
     await textDedupeWorker?.dispose();
     clipboardController.dispose();
     stateMachine.dispose();
@@ -62,10 +70,17 @@ Future<ClipTownStartupResources> bootstrapClipTownRuntime({
 }) async {
   final isDesktop = Platform.isMacOS || Platform.isWindows || Platform.isLinux;
   ClipRepository repository;
+  LocalClipDatabase? localDatabase;
+  String? historyDirectory;
   try {
-    repository = await createPlatformSqliteClipRepository(
-      generateLegacyEmbeddings: !isDesktop,
+    historyDirectory = await clipTownDataDirectory();
+    // Plain local SQLite (no Keychain): opening history never prompts for
+    // a password and cannot be "locked" (item 10).
+    localDatabase = LocalClipDatabase(
+      '$historyDirectory${Platform.pathSeparator}$localClipDatabaseFileName',
     );
+    localDatabase.database;
+    repository = localDatabase;
     if (isDesktop) {
       repository = await createPlatformMiniLmRepository(repository);
     }
@@ -113,9 +128,20 @@ Future<ClipTownStartupResources> bootstrapClipTownRuntime({
     );
     await clipboardController.initialize();
     final textDedupeWorker = TextDedupeWorker(store)..start();
+    final memoryGuard = MemoryGuard(store: store)..start();
+    if (localDatabase != null && historyDirectory != null && !store.vaultLocked) {
+      unawaited(
+        importLegacyHistoryInBackground(
+          store: store,
+          database: localDatabase,
+          directory: historyDirectory,
+        ),
+      );
+    }
 
     return ClipTownStartupResources(
       textDedupeWorker: textDedupeWorker,
+      memoryGuard: memoryGuard,
       store: store,
       stateMachine: stateMachine,
       runtimeKind: runtime,
@@ -183,13 +209,13 @@ class _ClipTownBootstrapAppState extends State<ClipTownBootstrapApp> {
     } on TimeoutException {
       _fail(
         attempt,
-        'Still opening the encrypted vault. If macOS is asking to use “flutter_secure_storage_service” in your keychain, enter your Mac login password and choose Always Allow — ClipTown continues on its own. Your history stays locked until then.',
+        'ClipTown is still opening your local history. It continues on its own.',
       );
       unawaited(_acceptLateCompletion(source, attempt));
     } catch (_) {
       _fail(
         attempt,
-        'ClipTown could not prepare its encrypted local vault. Clipboard capture remains disabled.',
+        'ClipTown could not open its local history. Clipboard capture remains off.',
       );
     }
   }

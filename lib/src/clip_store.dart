@@ -8,6 +8,8 @@ import '../history/capture_policy.dart';
 import '../history/clip_item.dart';
 import '../history/clip_repository.dart';
 import '../history/clipboard_snapshot.dart';
+import '../history/storage/eviction_planner.dart';
+import '../history/storage/local_clip_database.dart';
 import '../history/text_dedupe.dart';
 import 'clip_store_types.dart';
 
@@ -22,9 +24,28 @@ class ClipStore extends ChangeNotifier {
        _policy = policy ?? const CapturePolicy(),
        _clock = clock ?? DateTime.now;
 
+  /// Upper bound on clips held in memory (item 1: memory cap). Older items stay
+  /// on disk and are reachable through full-text search.
+  static const int maxWindowItems = 5000;
+
+  /// Upper bound on clip payload bytes held in memory (~256 MiB of the
+  /// 0.8 GB process budget; see `lib/startup/memory_guard.dart`).
+  static const int maxWindowBytes = 256 << 20;
+
   final ClipRepository _repository;
   final DateTime Function() _clock;
   final List<ClipItem> _clips = <ClipItem>[];
+
+  /// Bumped on every change to [_clips]; keys the [visibleClips] memo.
+  int _revision = 0;
+  int get revision => _revision;
+  (int, String, bool, ClipKind?, String?, int)? _visibleKey;
+  List<ClipItem> _visibleMemo = const <ClipItem>[];
+  List<ClipItem> _searchExtras = const <ClipItem>[];
+  int _searchGeneration = 0;
+
+  /// Storage budget for local retention (items 1 and 8).
+  StorageBudget get storageBudget => StorageBudget(maxItems: _policy.maxHistoryItems);
   final List<String> _queuedIds = <String>[];
   late final SemanticSearchController _semanticSearch =
       SemanticSearchController(
@@ -62,9 +83,35 @@ class ClipStore extends ChangeNotifier {
       .where((value) => value.isNotEmpty)
       .toSet();
 
+  /// Filtered and ordered history. Memoised: recomputed only when the
+  /// history, query, filters or semantic ranking change, so unrelated
+  /// notifications (status text, queue) do not re-sort the whole list.
   List<ClipItem> get visibleClips {
+    final key = (
+      _revision,
+      _query,
+      _pinnedOnly,
+      _kindFilter,
+      _collectionFilter,
+      _semanticSearch.revision,
+    );
+    if (key == _visibleKey) return _visibleMemo;
+    _visibleMemo = List<ClipItem>.unmodifiable(_computeVisibleClips());
+    _visibleKey = key;
+    return _visibleMemo;
+  }
+
+  List<ClipItem> _computeVisibleClips() {
     final normalized = _query.trim().toLowerCase();
-    final result = _clips
+    final inMemory = <String>{for (final clip in _clips) clip.id};
+    final source = normalized.isEmpty
+        ? _clips
+        : <ClipItem>[
+            ..._clips,
+            ..._searchExtras.where((clip) => !inMemory.contains(clip.id)),
+          ];
+    final extraIds = <String>{for (final clip in _searchExtras) clip.id};
+    final result = source
         .where((clip) => !(_pinnedOnly && !clip.pinned))
         .where((clip) => _kindFilter == null || clip.kind == _kindFilter)
         .where(
@@ -74,6 +121,7 @@ class ClipStore extends ChangeNotifier {
         .where(
           (clip) =>
               normalized.isEmpty ||
+              extraIds.contains(clip.id) ||
               clip.searchableText.contains(normalized) ||
               _semanticSearch.matches(clip.id),
         )
@@ -92,7 +140,9 @@ class ClipStore extends ChangeNotifier {
           if (relevance != 0) return relevance;
         }
       }
-      return b.sortTimestamp.compareTo(a.sortTimestamp);
+      // Display order is capture order. Re-copying or using an item updates
+      // its lastUsedAt (which quick paste uses) but never moves its row.
+      return compareDisplayOrder(a, b);
     });
     return result;
   }
@@ -100,15 +150,10 @@ class ClipStore extends ChangeNotifier {
   Future<void> initialize() => _enqueue(() async {
     if (_initialized) return;
     try {
-      final loaded = await _repository.load();
-      _clips
-        ..clear()
-        ..addAll(loaded);
-      final beforePrune = _clips.length;
+      await _reloadWindow();
+      final before = List<ClipItem>.of(_clips);
       _prune(_clock().toUtc());
-      if (_clips.length != beforePrune) {
-        await _repository.save(List<ClipItem>.of(_clips));
-      }
+      if (_clips.length != before.length) await _persist(before);
       _initialized = true;
       _vaultLocked = false;
       _statusMessage = null;
@@ -119,8 +164,45 @@ class ClipStore extends ChangeNotifier {
       _initialized = true;
       _vaultLocked = true;
       _policy = _policy.copyWith(captureEnabled: false);
-      _statusMessage = 'Encrypted history is locked. Capture remains off.';
+      _statusMessage =
+          'Local history could not be opened. Capture is paused until it can.';
     }
+    _revision += 1;
+    notifyListeners();
+  });
+
+  int _windowBytes = maxWindowBytes;
+
+  Future<void> _reloadWindow() async {
+    final repository = _repository;
+    final loaded = repository is IncrementalClipRepository
+        ? await (repository as IncrementalClipRepository).loadWindow(
+            maxItems: maxWindowItems.clamp(1, _policy.maxHistoryItems + 512),
+            maxBytes: _windowBytes,
+          )
+        : await repository.load();
+    _clips
+      ..clear()
+      ..addAll(loaded);
+  }
+
+  /// Shrinks the in-memory window to [maxBytes] of payload (memory pressure).
+  /// Items beyond it stay on disk and in full-text search.
+  Future<void> trimWindow({required int maxBytes}) => _enqueue(() async {
+    if (_vaultLocked || maxBytes >= _windowBytes) return;
+    _windowBytes = maxBytes;
+    await _reloadWindow();
+    _revision += 1;
+    notifyListeners();
+  });
+
+  /// Reloads the in-memory window, e.g. after a background legacy import or
+  /// a cloud restore wrote rows directly to the database.
+  Future<void> reload({String? statusMessage}) => _enqueue(() async {
+    if (_vaultLocked) return;
+    await _reloadWindow();
+    _revision += 1;
+    if (statusMessage != null) _statusMessage = statusMessage;
     notifyListeners();
   });
 
@@ -128,6 +210,20 @@ class ClipStore extends ChangeNotifier {
     if (_query == value) return;
     _query = value;
     _semanticSearch.setQuery(value);
+    _searchExtras = const <ClipItem>[];
+    final generation = ++_searchGeneration;
+    final repository = _repository;
+    if (value.trim().isNotEmpty && repository is FullTextClipSearch) {
+      // Older items that are not in memory are found through FTS5.
+      unawaited(
+        (repository as FullTextClipSearch).fullTextSearch(value).then((hits) {
+          if (generation != _searchGeneration) return;
+          _searchExtras = hits;
+          _revision += 1;
+          notifyListeners();
+        }, onError: (Object _) {}),
+      );
+    }
     notifyListeners();
   }
 
@@ -232,6 +328,55 @@ class ClipStore extends ChangeNotifier {
             .toList()
           ..sort(compareYoungestFirst);
     final existing = duplicates.isEmpty ? null : duplicates.first;
+    if (existing != null) {
+      // Re-copy of an item already in history (often the user copying a row
+      // from ClipTown itself). Keep its row where it is: only lastUsedAt moves,
+      // so one row is persisted and nothing is re-sorted or re-rendered
+      // beyond that row. Older duplicates fold into it.
+      // A richer copy (e.g. the same text now with HTML) refreshes the
+      // content in place; the id, row position, title and user metadata stay.
+      final sameContent =
+          existing.fingerprintMaterial == snapshot.fingerprintMaterial ||
+          (existing.text == snapshot.text &&
+              existing.html == snapshot.html &&
+              snapshot.data == null &&
+              existing.dataBase64 == null);
+      final refreshed = sameContent
+          ? existing.copyWith(lastUsedAt: now)
+          : ClipItem(
+              id: existing.id,
+              kind: snapshot.kind,
+              title: existing.title,
+              text: snapshot.text,
+              html: snapshot.html,
+              dataBase64: encodedData,
+              mimeType: snapshot.mimeType,
+              fileUris: List<String>.of(snapshot.fileUris),
+              sourceApplication:
+                  snapshot.sourceApplication ?? existing.sourceApplication,
+              createdAt: existing.createdAt,
+              lastUsedAt: now,
+              pinned: existing.pinned,
+              collection: existing.collection,
+              tags: existing.tags,
+            );
+      final touched = mergeDuplicateMetadata(refreshed, duplicates.skip(1));
+      touched.validate();
+      final removedIds = duplicates.skip(1).map((clip) => clip.id).toSet();
+      if (removedIds.isEmpty &&
+          now.difference(existing.lastUsedAt).abs() < const Duration(seconds: 1)) {
+        // The watcher echoed our own write; nothing changed.
+        return CaptureResult.accepted(existing, refreshedExisting: true);
+      }
+      await _commit(() {
+        _clips.removeWhere((clip) => removedIds.contains(clip.id));
+        _queuedIds.removeWhere(removedIds.contains);
+        final index = _clips.indexWhere((clip) => clip.id == existing.id);
+        _clips[index] = touched;
+        _statusMessage = 'Already in history';
+      });
+      return CaptureResult.accepted(touched, refreshedExisting: true);
+    }
     final captured = ClipItem(
       id: existing?.id ?? _nextId(now),
       kind: snapshot.kind,
@@ -500,22 +645,25 @@ class ClipStore extends ChangeNotifier {
     _queuedIds.clear();
     _vaultLocked = false;
     _policy = _policy.copyWith(captureEnabled: false);
-    _statusMessage = 'Encrypted history erased. Capture remains paused.';
+    _revision += 1;
+    _statusMessage = 'Local history erased. Capture remains paused.';
     notifyListeners();
   });
 
   Future<void> _commit(VoidCallback mutation) async {
     if (_vaultLocked) {
-      throw const ClipRepositoryException('encrypted vault is locked');
+      throw const ClipRepositoryException('local history is unavailable');
     }
     final before = List<ClipItem>.of(_clips);
     final beforeQueue = List<String>.of(_queuedIds);
     final beforeStatus = _statusMessage;
     mutation();
     _prune(_clock().toUtc());
+    _revision += 1;
     notifyListeners();
     try {
-      await _repository.save(List<ClipItem>.of(_clips));
+      await _persist(before);
+      _scheduleBudget();
     } on Object {
       _clips
         ..clear()
@@ -526,11 +674,76 @@ class ClipStore extends ChangeNotifier {
       _statusMessage = beforeStatus;
       _vaultLocked = true;
       _policy = _policy.copyWith(captureEnabled: false);
-      _statusMessage = 'Encrypted history write failed. Capture is locked.';
+      _statusMessage = 'Local history write failed. Capture is paused.';
+      _revision += 1;
       notifyListeners();
-      throw const ClipRepositoryException('encrypted history write failed');
+      throw const ClipRepositoryException('local history write failed');
     }
   }
+
+  /// Writes only what changed between [before] and the current window,
+  /// comparing items by identity (ClipItem is immutable, so an unchanged item
+  /// is the same object).
+  Future<void> _persist(List<ClipItem> before) async {
+    final repository = _repository;
+    if (repository is! IncrementalClipRepository) {
+      await repository.save(List<ClipItem>.of(_clips));
+      return;
+    }
+    final previous = <String, ClipItem>{for (final clip in before) clip.id: clip};
+    final upserts = <ClipItem>[];
+    for (final clip in _clips) {
+      if (!identical(previous.remove(clip.id), clip)) upserts.add(clip);
+    }
+    if (upserts.isEmpty && previous.isEmpty) return;
+    await (repository as IncrementalClipRepository).applyChanges(
+      upserts: upserts,
+      deletedIds: previous.keys.toSet(),
+      current: List<ClipItem>.unmodifiable(_clips),
+    );
+  }
+
+  bool _budgetScheduled = false;
+
+  /// Retires items one at a time until the storage budget holds (items 1/8).
+  /// Coalesced: a burst of captures schedules one pass.
+  void _scheduleBudget() {
+    final repository = _repository;
+    if (_budgetScheduled || repository is! IncrementalClipRepository) return;
+    _budgetScheduled = true;
+    unawaited(
+      _enqueue(() async {
+        _budgetScheduled = false;
+        if (_vaultLocked) return;
+        final retired = await (repository as IncrementalClipRepository)
+            .enforceBudget(storageBudget);
+        if (retired.isEmpty) return;
+        final ids = retired.map((r) => r.id).toSet();
+        _clips.removeWhere((clip) => ids.contains(clip.id));
+        _queuedIds.removeWhere(ids.contains);
+        _revision += 1;
+        notifyListeners();
+      }).catchError((Object _) {}),
+    );
+  }
+
+  /// Applies the storage budget now, e.g. after the user lowers the limit.
+  Future<List<Retirement>> enforceStorageBudget() => _enqueue(() async {
+    final repository = _repository;
+    if (_vaultLocked || repository is! IncrementalClipRepository) {
+      return const <Retirement>[];
+    }
+    final retired = await (repository as IncrementalClipRepository)
+        .enforceBudget(storageBudget);
+    final ids = retired.map((r) => r.id).toSet();
+    if (ids.isNotEmpty) {
+      _clips.removeWhere((clip) => ids.contains(clip.id));
+      _queuedIds.removeWhere(ids.contains);
+      _revision += 1;
+      notifyListeners();
+    }
+    return retired;
+  });
 
   void _prune(DateTime now) {
     final cutoff = now.subtract(_policy.retention);
