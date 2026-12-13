@@ -189,6 +189,21 @@ void main() {
       expect(await db.findById('recent'), isNotNull);
     });
 
+    test('directory lock excludes a second history owner until close', () async {
+      final dir = await Directory.systemTemp.createTemp('cliptown-lock');
+      addTearDown(() => dir.delete(recursive: true));
+      final path = '${dir.path}/$localClipDatabaseFileName';
+      final first = LocalClipDatabase(path);
+      final second = LocalClipDatabase(path);
+      addTearDown(first.close);
+      addTearDown(second.close);
+      await first.save(<ClipItem>[textClip('a', 'alpha')]);
+      await expectLater(second.load(), throwsA(anything));
+      await first.close();
+      expect((await second.load()).single.id, 'a');
+      await expectLater(first.load(), throwsStateError);
+    });
+
     test('file database persists across reopen', () async {
       final dir = await Directory.systemTemp.createTemp('cliptown-db');
       addTearDown(() => dir.delete(recursive: true));
