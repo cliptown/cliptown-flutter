@@ -105,6 +105,9 @@ String clipContentSha256(ClipItem clip) {
   return digest.toString();
 }
 
+/// Per-row staging result, never a certificate for original cleanup.
+enum LegacyStageOutcome { copied, alreadyPresent, conflict, overBudget, unrepresentable }
+
 base class LocalClipDatabase
     implements
         ClipRepository,
@@ -407,6 +410,57 @@ base class LocalClipDatabase
         _upsertRow(db, clip);
       }
     });
+  }
+
+  /// Stage a legacy row without overwriting any existing ID, even when
+  /// payload digests coincide. Check budget and identity in the write
+  /// transaction. Compare every serializable field after reading back.
+  LegacyStageOutcome stageLegacyClip(ClipItem clip, StorageBudget budget) {
+    clip.validate();
+    budget.validate();
+    // v2 has millisecond timestamps. Refuse lossy staging of a row rather
+    // than claiming exact equality after truncation.
+    if (clip.createdAt.microsecondsSinceEpoch % 1000 != 0 ||
+        clip.lastUsedAt.microsecondsSinceEpoch % 1000 != 0 ||
+        (clip.dataBase64 != null &&
+            base64Encode(base64Decode(clip.dataBase64!)) != clip.dataBase64)) {
+      return LegacyStageOutcome.unrepresentable;
+    }
+    final db = _open();
+    late LegacyStageOutcome outcome;
+    final canonical = jsonEncode(clip.toJson());
+    List<Row> readBack() => db.select(
+      'SELECT c.*, b.data AS blob FROM clips c '
+      'LEFT JOIN clip_blobs b USING (clip_id) WHERE c.clip_id = ?',
+      <Object?>[clip.id],
+    );
+    _transaction(db, () {
+      final existing = readBack();
+      if (existing.isNotEmpty) {
+        outcome = jsonEncode(_clipFromRow(existing.single).toJson()) == canonical
+            ? LegacyStageOutcome.alreadyPresent
+            : LegacyStageOutcome.conflict;
+        return;
+      }
+      final usage = db.select(
+        'SELECT coalesce(sum(1-pinned),0) AS unpinned, '
+        'coalesce(sum(byte_size),0) AS bytes FROM clips',
+      ).single;
+      if (!clip.pinned &&
+          ((usage['unpinned'] as int) >= budget.maxItems ||
+              (usage['bytes'] as int) + clip.byteLength > budget.softMaxBytes)) {
+        outcome = LegacyStageOutcome.overBudget;
+        return;
+      }
+      _upsertRow(db, clip);
+      final stored = readBack();
+      if (stored.length != 1 ||
+          jsonEncode(_clipFromRow(stored.single).toJson()) != canonical) {
+        throw StateError('legacy row readback mismatch');
+      }
+      outcome = LegacyStageOutcome.copied;
+    });
+    return outcome;
   }
 
   void _upsertRow(Database db, ClipItem clip) {
