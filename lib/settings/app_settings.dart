@@ -219,13 +219,18 @@ final class SettingsRepository extends ChangeNotifier {
     : this._files(
         PrivateJsonFile('$directory${Platform.pathSeparator}settings.json'),
         PrivateJsonFile('$directory${Platform.pathSeparator}api-keys.json'),
+        PrivateJsonFile('$directory${Platform.pathSeparator}sync-key.json'),
       );
 
   SettingsRepository._files(
     PrivateJsonFile settingsFile,
     PrivateJsonFile keysFile,
+    PrivateJsonFile syncKeyFile,
   ) : _settingsFile = settingsFile,
-      _keysFile = keysFile {
+      _keysFile = keysFile,
+      _syncKeyFile = syncKeyFile {
+    final syncKey = syncKeyFile.read()?['key'];
+    _syncKey = syncKey is String && syncKey.isNotEmpty ? syncKey : null;
     final raw = settingsFile.read();
     _settings = raw == null ? const AppSettings() : AppSettings.fromJson(raw);
     final keys = keysFile.read();
@@ -245,15 +250,37 @@ final class SettingsRepository extends ChangeNotifier {
   SettingsRepository.memory([AppSettings initial = const AppSettings()])
     : _settingsFile = null,
       _keysFile = null,
+      _syncKeyFile = null,
       _settings = initial;
 
   final PrivateJsonFile? _settingsFile;
   final PrivateJsonFile? _keysFile;
+  final PrivateJsonFile? _syncKeyFile;
+  String? _syncKey;
   late AppSettings _settings;
   final Map<EmbeddingProviderId, String> _apiKeys =
       <EmbeddingProviderId, String>{};
 
   AppSettings get settings => _settings;
+
+  /// The cloud sync key (pairing secret): owner-only file, never in
+  /// settings.json. Null when cloud backup was never set up.
+  String? get syncKey => _syncKey;
+
+  void setSyncKey(String? key) {
+    final trimmed = key?.trim();
+    _syncKey = trimmed == null || trimmed.isEmpty ? null : trimmed;
+    final file = _syncKeyFile;
+    if (file != null) {
+      final value = _syncKey;
+      if (value == null) {
+        file.delete();
+      } else {
+        file.write(<String, Object?>{'key': value});
+      }
+    }
+    notifyListeners();
+  }
 
   void update(AppSettings next) {
     _settings = next;

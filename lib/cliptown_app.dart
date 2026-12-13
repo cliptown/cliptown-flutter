@@ -1398,6 +1398,7 @@ class _ClipTownHomeState extends State<ClipTownHome> {
             onCaptureChanged: clipboardController.setCaptureEnabled,
             storageStats: services.storageStats,
             onRetryLegacyImport: services.retryLegacyImport,
+            cloudSync: services.cloudSync,
           ),
         ),
       );

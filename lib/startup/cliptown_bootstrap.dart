@@ -26,6 +26,7 @@ import '../history/embeddings/embedding_coordinator.dart';
 import '../history/storage/legacy_vault_import.dart';
 import '../settings/app_settings.dart';
 import '../settings/settings_services.dart';
+import '../sync/cloud_sync_manager.dart';
 import '../state/app_state_machine.dart';
 
 typedef ClipTownStartup = Future<ClipTownStartupResources> Function();
@@ -75,6 +76,7 @@ final class ClipTownStartupResources {
   final TextDedupeWorker? textDedupeWorker;
 
   void disposeFlutterOwned() {
+    unawaited(settingsServices?.cloudSync?.dispose());
     quickPaste?.dispose();
     unawaited(localFeed?.dispose());
     memoryGuard?.dispose();
@@ -85,6 +87,7 @@ final class ClipTownStartupResources {
   }
 
   Future<void> disposeAll() async {
+    await settingsServices?.cloudSync?.dispose();
     quickPaste?.dispose();
     await localFeed?.dispose();
     memoryGuard?.dispose();
@@ -212,8 +215,17 @@ Future<ClipTownStartupResources> bootstrapClipTownRuntime({
         : null;
     final database = localDatabase;
     final directory = historyDirectory;
+    final cloudSync = database == null
+        ? null
+        : (CloudSyncManager(
+            settings: settings,
+            store: store,
+            database: database,
+            feed: localFeed,
+          )..start());
     final settingsServices = SettingsServices(
       settings: settings,
+      cloudSync: cloudSync,
       storageStats: database?.stats,
       retryLegacyImport: database == null || directory == null
           ? null

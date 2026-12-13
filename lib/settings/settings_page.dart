@@ -1,10 +1,14 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../history/embeddings/embedding_provider.dart';
 import '../history/storage/local_clip_database.dart';
 import '../src/clip_store.dart';
+import '../sync/cloud_sync.dart';
+import '../sync/cloud_sync_manager.dart';
+import '../sync/sync_crypto.dart';
 import 'app_settings.dart';
 
 /// Settings (item 12): capture, history limits, local storage, semantic
@@ -19,6 +23,7 @@ class SettingsPage extends StatefulWidget {
     required this.onCaptureChanged,
     this.storageStats,
     this.onRetryLegacyImport,
+    this.cloudSync,
   });
 
   final SettingsRepository settings;
@@ -27,6 +32,7 @@ class SettingsPage extends StatefulWidget {
   final Future<void> Function(bool enabled) onCaptureChanged;
   final LocalStorageStats? Function()? storageStats;
   final Future<String?> Function()? onRetryLegacyImport;
+  final CloudSyncManager? cloudSync;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -50,6 +56,11 @@ class _SettingsPageState extends State<SettingsPage> {
     text: widget.settings.settings.embeddingBaseUrl ?? '',
   );
   final TextEditingController _apiKey = TextEditingController();
+  final TextEditingController _pairKey = TextEditingController();
+  late final TextEditingController _endpoint = TextEditingController(
+    text: widget.settings.settings.cloudEndpoint ?? defaultSyncEndpoint,
+  );
+  bool _showSyncKey = false;
   bool _showKey = false;
   String? _message;
   bool _busy = false;
@@ -72,6 +83,8 @@ class _SettingsPageState extends State<SettingsPage> {
       _model,
       _baseUrl,
       _apiKey,
+      _pairKey,
+      _endpoint,
     ]) {
       controller.dispose();
     }
@@ -144,6 +157,148 @@ class _SettingsPageState extends State<SettingsPage> {
       ),
     );
   }, 'Semantic search provider saved.');
+
+  Future<void> _setCloudBackup(bool enabled) => _guard(() async {
+    if (enabled && widget.settings.syncKey == null) {
+      widget.settings.setSyncKey(SyncCredentials.generateKey());
+    }
+    widget.settings.update(_settings.copyWith(cloudBackupEnabled: enabled));
+  }, enabled ? 'Cloud backup on.' : 'Cloud backup off. Local history is kept.');
+
+  Future<void> _saveCloud() => _guard(() async {
+    final endpoint = _endpoint.text.trim();
+    if (endpoint.isNotEmpty && !isSafeProviderUrl(endpoint)) {
+      throw const FormatException('Use an https:// URL (or http://localhost).');
+    }
+    final pasted = _pairKey.text.trim();
+    if (pasted.isNotEmpty) {
+      SyncCredentials.decodeKey(pasted);
+      widget.settings.setSyncKey(pasted);
+      _pairKey.clear();
+    }
+    widget.settings.update(
+      _settings.copyWith(
+        cloudEndpoint: endpoint.isEmpty ? defaultSyncEndpoint : endpoint,
+      ),
+    );
+  }, 'Cloud backup settings saved.');
+
+  static String _ago(DateTime when) {
+    final delta = DateTime.now().difference(when);
+    if (delta.inSeconds < 60) return 'just now';
+    if (delta.inMinutes < 60) return '${delta.inMinutes} min ago';
+    return '${delta.inHours} h ago';
+  }
+
+  Widget _cloudSection(ThemeData theme) {
+    final sync = widget.cloudSync!;
+    final key = widget.settings.syncKey;
+    return _Section(
+      title: 'Cloud backup',
+      children: <Widget>[
+        const Text(
+          'Clips are encrypted on this Mac before upload, stored in Cloudflare '
+          'D1 and archived to Neon. Use the same sync key on another device to '
+          'share history. Local history stays plain SQLite.',
+        ),
+        SwitchListTile(
+          key: const Key('settings-cloud-toggle'),
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Back up and sync in the background'),
+          value: _settings.cloudBackupEnabled,
+          onChanged: _busy ? null : _setCloudBackup,
+        ),
+        StreamBuilder<CloudSyncStatus>(
+          stream: sync.status,
+          initialData: sync.status.value,
+          builder: (context, snapshot) {
+            final status = snapshot.data ?? const CloudSyncStatus();
+            final String text;
+            if (!status.enabled) {
+              text = 'Off.';
+            } else if (status.running) {
+              text = 'Syncing…';
+            } else if (status.lastError case final error?) {
+              text = 'Last attempt failed: $error. Retrying automatically.';
+            } else if (status.lastSuccess case final at?) {
+              text =
+                  'Synced ${_ago(at)}: ${status.uploaded} uploaded, '
+                  '${status.pulled} received this session.';
+            } else {
+              text = 'Starting…';
+            }
+            return Text(
+              text,
+              key: const Key('settings-cloud-status'),
+              style: theme.textTheme.bodySmall,
+            );
+          },
+        ),
+        if (key != null) ...<Widget>[
+          const SizedBox(height: 12),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: SelectableText(
+                  _showSyncKey
+                      ? key
+                      : '••••••••${key.substring(key.length - 4)}',
+                  key: const Key('settings-sync-key'),
+                  style: const TextStyle(fontFamily: 'Menlo'),
+                ),
+              ),
+              IconButton(
+                tooltip: _showSyncKey ? 'Hide sync key' : 'Show sync key',
+                icon: Icon(
+                  _showSyncKey ? Icons.visibility_off : Icons.visibility,
+                ),
+                onPressed: () => setState(() => _showSyncKey = !_showSyncKey),
+              ),
+              IconButton(
+                tooltip: 'Copy sync key',
+                icon: const Icon(Icons.copy),
+                onPressed: () => Clipboard.setData(ClipboardData(text: key)),
+              ),
+            ],
+          ),
+        ],
+        const SizedBox(height: 12),
+        TextField(
+          key: const Key('settings-pair-key'),
+          controller: _pairKey,
+          autocorrect: false,
+          enableSuggestions: false,
+          obscureText: true,
+          decoration: const InputDecoration(
+            labelText: 'Use a sync key from another device',
+            hintText: '43 characters',
+          ),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          key: const Key('settings-cloud-endpoint'),
+          controller: _endpoint,
+          decoration: const InputDecoration(labelText: 'Sync server'),
+        ),
+        const SizedBox(height: 12),
+        Wrap(
+          spacing: 8,
+          children: <Widget>[
+            FilledButton(
+              key: const Key('settings-save-cloud'),
+              onPressed: _busy ? null : _saveCloud,
+              child: const Text('Save'),
+            ),
+            OutlinedButton(
+              key: const Key('settings-sync-now'),
+              onPressed: _settings.cloudBackupEnabled ? sync.syncNow : null,
+              child: const Text('Sync now'),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -278,6 +433,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
               ],
             ),
+            if (widget.cloudSync != null) _cloudSection(theme),
             _Section(
               title: 'Semantic search',
               children: <Widget>[
