@@ -34,12 +34,21 @@ class SqliteClipRepository
     required this.secretStore,
     Cipher? keyGenerator,
     this.generateLegacyEmbeddings = true,
-  }) : _keyGenerator = keyGenerator ?? AesGcm.with256bits();
+    this.maxSerializedHistoryBytes,
+  }) : _keyGenerator = keyGenerator ?? AesGcm.with256bits() {
+    final limit = maxSerializedHistoryBytes;
+    if (limit != null && (limit < 1 || limit > (1 << 40))) {
+      throw ArgumentError('invalid serialized history byte limit');
+    }
+  }
 
   final String path;
   final VaultSecretStore secretStore;
   final Cipher _keyGenerator;
   final bool generateLegacyEmbeddings;
+  // Opt-in logical UTF-8 JSON budget, not a physical disk/WAL limit.
+  // Existing oversized vaults remain readable and can shrink.
+  final int? maxSerializedHistoryBytes;
   Database? _database;
   final ClipPersistenceState _persistence = ClipPersistenceState();
 
@@ -90,6 +99,31 @@ class SqliteClipRepository
             for (final clip in _readClips(database)) clip.id: clip,
           };
       final plan = planClipWrites(before, clips);
+      final limit = maxSerializedHistoryBytes;
+      if (limit != null && plan.affectedRows != 0) {
+        // Compute exact serialized byte deltas under the writer lock.
+        // Only changed clips need encoding; no eviction or file truncation.
+        final previousBytes = _serializedHistoryBytes(database);
+        var proposedBytes = previousBytes;
+        for (final id in <String>[
+          ...plan.deletedIds,
+          ...plan.updated.map((clip) => clip.id),
+        ]) {
+          final row = database.select(
+            'SELECT length(CAST(clip_json AS BLOB)) AS bytes '
+            'FROM clips WHERE clip_id = ?',
+            <Object?>[id],
+          ).single;
+          proposedBytes -= row['bytes'] as int;
+        }
+        for (final clip in <ClipItem>[...plan.inserted, ...plan.updated]) {
+          proposedBytes += utf8.encode(jsonEncode(clip.toJson())).length;
+        }
+        // Grandfather only non-growing updates; never remove data to fit.
+        if (proposedBytes > limit && proposedBytes > previousBytes) {
+          throw const ClipStorageLimitException();
+        }
+      }
       final stats = applyClipWritePlan(
         database,
         plan,
@@ -107,12 +141,19 @@ class SqliteClipRepository
         // Preserve the original write failure and fail the vault closed.
       }
       _persistence.invalidate();
+      if (error is ClipStorageLimitException) rethrow;
       throw ClipRepositoryException(
         'encrypted SQLite vault write failed',
         error,
       );
     }
   }
+
+  int _serializedHistoryBytes(Database database) =>
+      database.select(
+        'SELECT coalesce(sum(length(CAST(clip_json AS BLOB))), 0) AS bytes '
+        'FROM clips',
+      ).single['bytes'] as int;
 
   List<ClipItem> _readClips(Database database) {
     final rows = database.select(
