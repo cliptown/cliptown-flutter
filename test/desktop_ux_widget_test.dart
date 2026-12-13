@@ -608,10 +608,12 @@ void main() {
     expect(
       tester
           .widget<SingleChildScrollView>(
-            find.descendant(
-              of: expanded,
-              matching: find.byType(SingleChildScrollView),
-            ),
+            find
+                .descendant(
+                  of: expanded,
+                  matching: find.byType(SingleChildScrollView),
+                )
+                .first,
           )
           .physics,
       isA<NeverScrollableScrollPhysics>(),
@@ -637,6 +639,71 @@ void main() {
     await tester.tap(find.text('Note mid'));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('clip-preview-expanded')), findsOneWidget);
+  });
+
+  testWidgets('an expanded row keeps long lines whole: full row width, '
+      'scrolls sideways past the action icons', (tester) async {
+    final wide = List<String>.generate(
+      6,
+      (i) => 'wide line $i ${'x' * 400} END$i',
+    ).join('\n');
+    final store = ClipStore(
+      repository: MemoryClipRepository(
+        seed: <ClipItem>[
+          ClipItem(
+            id: 'top',
+            kind: ClipKind.text,
+            title: 'Note top',
+            text: 'top',
+            createdAt: demoFixtureBase,
+            lastUsedAt: demoFixtureBase,
+          ),
+          ClipItem(
+            id: 'wide',
+            kind: ClipKind.text,
+            title: 'Note wide',
+            text: wide,
+            createdAt: demoFixtureBase.subtract(const Duration(minutes: 1)),
+            lastUsedAt: demoFixtureBase.subtract(const Duration(minutes: 1)),
+          ),
+        ],
+      ),
+      clock: demoClock,
+    );
+    await store.initialize();
+    await _pump(tester, store: store);
+    final collapsedPreview = tester.getRect(
+      find.byKey(const Key('clip-preview-collapsed')),
+    );
+    final actions = tester.getRect(find.byKey(const Key('actions-wide')));
+    expect(collapsedPreview.right, lessThan(actions.left));
+
+    await click(tester, find.text('Note wide'));
+    await click(tester, find.text('Note wide'));
+    final expanded = find.byKey(const Key('clip-preview-expanded'));
+    expect(expanded, findsOneWidget);
+    // Below the icons, and as wide as the row (past the ⋯ button's left edge).
+    expect(tester.getRect(expanded).top, greaterThan(actions.bottom - 1));
+    expect(tester.getRect(expanded).right, greaterThan(actions.right - 1));
+
+    final horizontal = find.byKey(const Key('clip-preview-horizontal'));
+    expect(
+      tester.widget<SingleChildScrollView>(horizontal).physics,
+      isNot(isA<NeverScrollableScrollPhysics>()),
+    );
+    final text = tester.widget<Text>(
+      find.descendant(of: horizontal, matching: find.byType(Text)),
+    );
+    expect(text.softWrap, isFalse, reason: 'long lines are not wrapped');
+
+    final controller = tester
+        .widget<SingleChildScrollView>(horizontal)
+        .controller!;
+    expect(controller.offset, 0);
+    expect(find.text('Note wide'), findsOneWidget);
+    await tester.drag(expanded, const Offset(-600, 0));
+    await tester.pumpAndSettle();
+    expect(controller.offset, greaterThan(0), reason: 'scrolls sideways');
   });
 
   testWidgets('clicking another row moves the selection and shrinks the '
@@ -690,9 +757,13 @@ void main() {
           .widget<Scrollbar>(find.byKey(const Key('clip-preview-scrollbar')))
           .thumbVisibility!;
       expect(thumbShown(), isFalse, reason: 'not hovered yet');
+      // Expanded text uses the whole row width: it runs below and past the
+      // action icons instead of stopping at the details column.
       expect(
         tester.getRect(expanded).right,
-        closeTo(tester.getRect(find.byKey(const Key('clip-long'))).right, 0.5),
+        greaterThan(
+          tester.getRect(find.byKey(const Key('actions-long'))).right - 1,
+        ),
       );
 
       final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
@@ -704,7 +775,7 @@ void main() {
       await tester.drag(expanded, const Offset(0, -300));
       await tester.pumpAndSettle();
       final scrollable = tester.state<ScrollableState>(
-        find.descendant(of: expanded, matching: find.byType(Scrollable)),
+        find.descendant(of: expanded, matching: find.byType(Scrollable)).first,
       );
       expect(scrollable.position.pixels, greaterThan(0));
 

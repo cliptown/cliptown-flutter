@@ -1627,6 +1627,19 @@ class _ClipCard extends StatelessWidget {
           padding: const EdgeInsets.all(12),
           child: LayoutBuilder(
             builder: (context, constraints) {
+              // Expanded (double-click), the text leaves the column beside the
+              // action icons and takes the whole row width below them, with
+              // long lines kept whole and scrollable sideways.
+              final expanded = expansion > 0;
+              final preview = ClipContentPreview(
+                key: Key('clip-preview-${clip.id}'),
+                text: clip.summary,
+                expansion: expansion,
+                wrapWhenExpanded: false,
+                style: clip.kind == ClipKind.code
+                    ? const TextStyle(fontFamily: 'monospace')
+                    : null,
+              );
               final details = Column(
                 key: Key('clip-${clip.id}'),
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -1636,15 +1649,10 @@ class _ClipCard extends StatelessWidget {
                     style: Theme.of(context).textTheme.titleMedium,
                   ),
                   const SizedBox(height: 4),
-                  ClipContentPreview(
-                    key: Key('clip-preview-${clip.id}'),
-                    text: clip.summary,
-                    expansion: expansion,
-                    style: clip.kind == ClipKind.code
-                        ? const TextStyle(fontFamily: 'monospace')
-                        : null,
-                  ),
-                  const SizedBox(height: 8),
+                  if (!expanded) ...<Widget>[
+                    preview,
+                    const SizedBox(height: 8),
+                  ],
                   Wrap(
                     spacing: 6,
                     runSpacing: 4,
@@ -1800,6 +1808,10 @@ class _ClipCard extends StatelessWidget {
                         Expanded(child: details),
                       ],
                     ),
+                    if (expanded) ...<Widget>[
+                      const SizedBox(height: 8),
+                      preview,
+                    ],
                     const SizedBox(height: 4),
                     Align(
                       alignment: Alignment.centerRight,
@@ -1808,7 +1820,7 @@ class _ClipCard extends StatelessWidget {
                   ],
                 );
               }
-              return Row(
+              final row = Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
                   _ClipPreview(clip: clip),
@@ -1816,6 +1828,11 @@ class _ClipCard extends StatelessWidget {
                   Expanded(child: details),
                   ...actions,
                 ],
+              );
+              if (!expanded) return row;
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[row, const SizedBox(height: 8), preview],
               );
             },
           ),
