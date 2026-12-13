@@ -261,6 +261,83 @@ void main() {
     }
   });
 
+  test(
+    'participating encrypted owners exclude clear and reopen safely',
+    () async {
+      final owner = SqliteClipRepository(
+        path: path,
+        secretStore: secrets,
+        useStorageLifetimeLock: true,
+      );
+      final peer = SqliteClipRepository(
+        path: path,
+        secretStore: secrets,
+        useStorageLifetimeLock: true,
+      );
+      addTearDown(owner.close);
+      addTearDown(peer.close);
+      final clips = demoClipItems();
+      await owner.save(clips);
+      // Concurrent calls on the same owner share the serialized access lane.
+      final reads = await Future.wait([owner.load(), owner.load()]);
+      expect(reads, everyElement(hasLength(clips.length)));
+      final key = Map<String, String>.of(secrets.values);
+      await expectLater(peer.load(), throwsA(isA<ClipRepositoryException>()));
+      await expectLater(peer.clear(), throwsA(isA<ClipRepositoryException>()));
+      expect(secrets.values, key);
+      expect(
+        (await owner.load()).map((c) => c.toJson()),
+        clips.map((c) => c.toJson()),
+      );
+      await owner.close();
+      expect(
+        (await peer.load()).map((c) => c.toJson()),
+        clips.map((c) => c.toJson()),
+      );
+      await peer.close();
+      expect(
+        File(
+          '${directory.path}/.cliptown-storage-lock-v1.sqlite3',
+        ).existsSync(),
+        isTrue,
+      );
+    },
+  );
+
+  test(
+    'failed key preparation releases the vault guard without deletion',
+    () async {
+      final clips = demoClipItems();
+      await repository.save(clips);
+      await repository.close();
+      final original = Map<String, String>.of(secrets.values);
+      final wrong = _TestSecrets();
+      await wrong.write(original.keys.single, 'invalid');
+      final owner = SqliteClipRepository(
+        path: path,
+        secretStore: wrong,
+        useStorageLifetimeLock: true,
+      );
+      final peer = SqliteClipRepository(
+        path: path,
+        secretStore: secrets,
+        useStorageLifetimeLock: true,
+      );
+      addTearDown(owner.close);
+      addTearDown(peer.close);
+      await expectLater(owner.load(), throwsA(isA<ClipRepositoryException>()));
+      expect(secrets.values, original);
+      expect(
+        (await peer.load()).map((clip) => clip.toJson()),
+        clips.map((clip) => clip.toJson()),
+      );
+      await peer.close();
+      await wrong.write(original.keys.single, original.values.single);
+      expect(await owner.load(), hasLength(clips.length));
+      await owner.close();
+    },
+  );
+
   test('an external database update invalidates a cached snapshot', () async {
     final clips = demoClipItems();
     await repository.save(clips);

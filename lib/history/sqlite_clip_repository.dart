@@ -11,6 +11,7 @@ import 'cache/clip_sqlite_writer.dart';
 import 'cache/clip_write_plan.dart';
 import 'clip_item.dart';
 import 'clip_repository.dart';
+import 'db/connection/sqlite_vault_connection.dart';
 import 'encrypted_clip_repository.dart';
 import 'local_embedding.dart';
 
@@ -35,7 +36,12 @@ class SqliteClipRepository
     Cipher? keyGenerator,
     this.generateLegacyEmbeddings = true,
     this.maxSerializedHistoryBytes,
-  }) : _keyGenerator = keyGenerator ?? AesGcm.with256bits() {
+    this.useStorageLifetimeLock = false,
+  }) : _keyGenerator = keyGenerator ?? AesGcm.with256bits(),
+       _connection = SqliteVaultConnection(
+         path: path,
+         useLifetimeLock: useStorageLifetimeLock,
+       ) {
     final limit = maxSerializedHistoryBytes;
     if (limit != null) RangeError.checkValueInInterval(limit, 1, 1 << 40);
   }
@@ -47,7 +53,9 @@ class SqliteClipRepository
   // Opt-in logical UTF-8 JSON budget, not a physical disk/WAL limit.
   // Existing oversized vaults remain readable and can shrink.
   final int? maxSerializedHistoryBytes;
-  Database? _database;
+  final bool useStorageLifetimeLock;
+  final SqliteVaultConnection _connection;
+
   final ClipPersistenceState _persistence = ClipPersistenceState();
 
   /// Metadata from the last successfully committed transaction; useful for
@@ -55,7 +63,7 @@ class SqliteClipRepository
   ClipWriteStats lastWriteStats() => _persistence.lastStats();
 
   @override
-  Future<List<ClipItem>> load() async {
+  Future<List<ClipItem>> load() => _connection.serialize(() async {
     final database = await _open();
     try {
       // Never label an older read snapshot with a newer external commit.
@@ -77,10 +85,10 @@ class SqliteClipRepository
         error,
       );
     }
-  }
+  });
 
   @override
-  Future<void> save(List<ClipItem> clips) async {
+  Future<void> save(List<ClipItem> clips) => _connection.serialize(() async {
     if (clips.length > _maxClipCount) {
       throw const ClipRepositoryException('clip count exceeds SQLite limit');
     }
@@ -125,7 +133,7 @@ class SqliteClipRepository
         error,
       );
     }
-  }
+  });
 
   bool _admitsPlan(Database database, ClipWritePlan plan) {
     final limit = maxSerializedHistoryBytes;
@@ -189,7 +197,7 @@ class SqliteClipRepository
   Future<List<SqliteVectorSearchResult>> vectorSearch(
     String query, {
     int limit = 20,
-  }) async {
+  }) => _connection.serialize(() async {
     if (limit < 1 || limit > 1000) {
       throw const FormatException('vector search limit is out of bounds');
     }
@@ -219,7 +227,7 @@ class SqliteClipRepository
       return byDistance != 0 ? byDistance : left.clipId.compareTo(right.clipId);
     });
     return results.take(limit).toList(growable: false);
-  }
+  });
 
   @override
   Future<List<String>> semanticSearchIds(String query, {int limit = 20}) async {
@@ -230,97 +238,89 @@ class SqliteClipRepository
         .toList(growable: false);
   }
 
-  Future<int> embeddingCount() async {
+  Future<int> embeddingCount() => _connection.serialize(() async {
     final rows = (await _open()).select(
       'SELECT count(*) AS count FROM clip_embeddings',
     );
     return rows.single['count'] as int;
-  }
+  });
 
   @override
-  Future<void> close() async {
-    final database = _database;
-    _database = null;
+  Future<void> close() => _connection.serialize(() {
     _persistence.invalidate();
-    database?.close();
-  }
+    _connection.close();
+  });
 
   @override
-  Future<void> clear() async {
-    final database = _database;
-    _database = null;
+  Future<void> clear() => _connection.serialize(() async {
     _persistence.invalidate();
-    database?.close();
     try {
-      for (final suffix in <String>['', '-wal', '-shm']) {
-        final file = File('$path$suffix');
-        if (await file.exists()) await file.delete();
-      }
-      await secretStore.delete(_databaseKeyName);
+      await _connection.deleteVault(() => secretStore.delete(_databaseKeyName));
     } on Object catch (error) {
       throw ClipRepositoryException(
         'encrypted SQLite vault clear failed',
         error,
       );
     }
-  }
+  });
 
   Future<Database> _open() async {
-    if (_database case final database?) return database;
     try {
-      final key = await _readOrCreateKey();
-      final file = File(path);
-      await file.parent.create(recursive: true);
-      final database = sqlite3.open(path);
-      final keyHex = key
-          .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
-          .join();
-      database.execute("PRAGMA cipher = 'sqlcipher'");
-      database.execute("PRAGMA key = \"x'$keyHex'\"");
-      final cipherVersion = database.select('PRAGMA cipher_version');
-      final multipleCiphers = database.select('PRAGMA cipher');
-      if (cipherVersion.isEmpty && multipleCiphers.isEmpty) {
-        database.close();
-        throw const ClipRepositoryException(
-          'SQLite encryption provider is unavailable; refusing plaintext storage',
-        );
-      }
-      database.execute('PRAGMA foreign_keys = ON');
-      database.execute('PRAGMA journal_mode = WAL');
-      database.execute('PRAGMA synchronous = FULL');
-      database.execute('PRAGMA trusted_schema = OFF');
-      database.execute('''
-        CREATE TABLE IF NOT EXISTS clips (
-          clip_id TEXT PRIMARY KEY,
-          kind TEXT NOT NULL,
-          title TEXT NOT NULL,
-          search_text TEXT NOT NULL,
-          clip_json TEXT NOT NULL,
-          sort_timestamp TEXT NOT NULL,
-          pinned INTEGER NOT NULL CHECK (pinned IN (0, 1))
-        ) STRICT
-      ''');
-      database.execute('''
-        CREATE TABLE IF NOT EXISTS clip_embeddings (
-          id INTEGER PRIMARY KEY,
-          clip_id TEXT NOT NULL UNIQUE REFERENCES clips(clip_id) ON DELETE CASCADE,
-          model_id TEXT NOT NULL,
-          dimensions INTEGER NOT NULL,
-          embedding BLOB NOT NULL,
-          created_at TEXT NOT NULL
-        ) STRICT
-      ''');
-      database.select('SELECT count(*) FROM clips');
-      _database = database;
-      return database;
+      return await _connection.open(
+        prepare: _readOrCreateKey,
+        initialize: _configureDatabase,
+      );
     } on ClipRepositoryException {
+      _persistence.invalidate();
       rethrow;
     } on Object catch (error) {
+      _persistence.invalidate();
       throw ClipRepositoryException(
         'encrypted SQLite vault could not be opened',
         error,
       );
     }
+  }
+
+  void _configureDatabase(Database database, List<int> key) {
+    final keyHex = key
+        .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
+        .join();
+    database.execute("PRAGMA cipher = 'sqlcipher'");
+    database.execute("PRAGMA key = \"x'$keyHex'\"");
+    final cipherVersion = database.select('PRAGMA cipher_version');
+    final multipleCiphers = database.select('PRAGMA cipher');
+    if (cipherVersion.isEmpty && multipleCiphers.isEmpty) {
+      throw const ClipRepositoryException(
+        'SQLite encryption provider is unavailable; refusing plaintext storage',
+      );
+    }
+    database.execute('PRAGMA foreign_keys = ON');
+    database.execute('PRAGMA journal_mode = WAL');
+    database.execute('PRAGMA synchronous = FULL');
+    database.execute('PRAGMA trusted_schema = OFF');
+    database.execute('''
+      CREATE TABLE IF NOT EXISTS clips (
+        clip_id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        title TEXT NOT NULL,
+        search_text TEXT NOT NULL,
+        clip_json TEXT NOT NULL,
+        sort_timestamp TEXT NOT NULL,
+        pinned INTEGER NOT NULL CHECK (pinned IN (0, 1))
+      ) STRICT
+    ''');
+    database.execute('''
+      CREATE TABLE IF NOT EXISTS clip_embeddings (
+        id INTEGER PRIMARY KEY,
+        clip_id TEXT NOT NULL UNIQUE REFERENCES clips(clip_id) ON DELETE CASCADE,
+        model_id TEXT NOT NULL,
+        dimensions INTEGER NOT NULL,
+        embedding BLOB NOT NULL,
+        created_at TEXT NOT NULL
+      ) STRICT
+    ''');
+    database.select('SELECT count(*) FROM clips');
   }
 
   Future<List<int>> _readOrCreateKey() async {
@@ -357,5 +357,6 @@ Future<SqliteClipRepository> createPlatformSqliteClipRepository({
     path: path,
     secretStore: FlutterSecureVaultSecretStore(),
     generateLegacyEmbeddings: generateLegacyEmbeddings,
+    useStorageLifetimeLock: true,
   );
 }
