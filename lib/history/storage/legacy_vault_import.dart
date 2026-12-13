@@ -56,6 +56,8 @@ final class LegacyImportResult {
     this.status, {
     this.imported = 0,
     this.skipped = 0,
+    this.conflicts = 0,
+    this.unrepresentable = 0,
     this.legacyPath,
     this.legacyBytes = 0,
   });
@@ -63,6 +65,8 @@ final class LegacyImportResult {
   final LegacyImportStatus status;
   final int imported;
   final int skipped;
+  final int conflicts;
+  final int unrepresentable;
   final String? legacyPath;
   final int legacyBytes;
 
@@ -71,7 +75,8 @@ final class LegacyImportResult {
     LegacyImportStatus.none => null,
     LegacyImportStatus.imported =>
       'Copied $imported items from old encrypted history; '
-      '$skipped skipped. The original is retained; migration is not verified.',
+      '$skipped skipped ($conflicts conflicts, $unrepresentable not exactly '
+      'representable). The original is retained; migration is not verified.',
     LegacyImportStatus.keyUnavailable =>
       'Old encrypted history was not unlocked, so it is kept unchanged. New '
           'clips are saved normally. To import it, use Retry import in Settings.',
@@ -136,6 +141,8 @@ final class LegacyVaultImporter {
 
     var imported = 0;
     var skipped = 0;
+    var conflicts = 0;
+    var unrepresentable = 0;
     for (final path in <String>[_sqlitePath, _jsonPath]) {
       if (!File(path).existsSync()) continue;
       try {
@@ -150,9 +157,11 @@ final class LegacyVaultImporter {
             legacyBytes: legacyBytes,
           );
         }
-        final counts = await _importNewestFirst(source);
+        final counts = _importNewestFirst(source);
         imported += counts.$1;
         skipped += counts.$2;
+        conflicts += counts.$3;
+        unrepresentable += counts.$4;
         // Never rename even when all selected rows were copied: the scan
         // may have skipped rows, and has no end-to-end migration proof.
       } on Object {
@@ -168,49 +177,28 @@ final class LegacyVaultImporter {
       LegacyImportStatus.imported,
       imported: imported,
       skipped: skipped,
+      conflicts: conflicts,
+      unrepresentable: unrepresentable,
       legacyBytes: legacyBytes,
     );
   }
 
-  Future<(int, int)> _importNewestFirst(Iterable<ClipItem> rows) async {
-    final existingDigests = target.database
-        .select('SELECT content_sha256 FROM clips')
-        .map((row) => row['content_sha256'] as String)
-        .toSet();
-    final stats = target.stats();
-    var count = stats.items - stats.pinnedItems;
-    var bytes = stats.payloadBytes;
+  (int, int, int, int) _importNewestFirst(Iterable<ClipItem> rows) {
     var imported = 0;
     var skipped = 0;
-    final batch = <ClipItem>[];
-    Future<void> flush() async {
-      if (batch.isEmpty) return;
-      await target.applyChanges(
-        upserts: List<ClipItem>.of(batch),
-        deletedIds: const <String>{},
-        current: const <ClipItem>[],
-      );
-      batch.clear();
-    }
-
+    var conflicts = 0;
+    var unrepresentable = 0;
     for (final clip in rows) {
-      final digest = clipContentSha256(clip);
-      final overBudget =
-          !clip.pinned &&
-          (count >= budget.maxItems ||
-              bytes + clip.byteLength > budget.softMaxBytes);
-      if (overBudget || !existingDigests.add(digest)) {
+      final outcome = target.stageLegacyClip(clip, budget);
+      if (outcome == LegacyStageOutcome.copied) {
+        imported += 1;
+      } else {
         skipped += 1;
-        continue;
+        if (outcome == LegacyStageOutcome.conflict) conflicts += 1;
+        if (outcome == LegacyStageOutcome.unrepresentable) unrepresentable += 1;
       }
-      batch.add(clip);
-      if (!clip.pinned) count += 1;
-      bytes += clip.byteLength;
-      imported += 1;
-      if (batch.length >= 100) await flush();
     }
-    await flush();
-    return (imported, skipped);
+    return (imported, skipped, conflicts, unrepresentable);
   }
 
   /// Streams v1 SQLCipher rows newest first, or null when the key is missing.
@@ -230,6 +218,7 @@ final class LegacyVaultImporter {
     try {
       db.execute("PRAGMA cipher = 'sqlcipher'");
       db.execute("PRAGMA key = \"x'$keyHex'\"");
+      db.execute('BEGIN');
       db.select('SELECT count(*) FROM clips');
       (String, String)? cursor;
       while (true) {
@@ -249,9 +238,13 @@ final class LegacyVaultImporter {
           // An unreadable row must fail the staging pass, not disappear
           // from the count of skipped or imported items.
           final decoded = jsonDecode(row['clip_json'] as String);
-          yield ClipItem.fromJson(
+          final clip = ClipItem.fromJson(
             (decoded as Map<Object?, Object?>).cast<String, Object?>(),
           );
+          if (clip.id != row['clip_id']) {
+            throw const FormatException('legacy row identity mismatch');
+          }
+          yield clip;
         }
         cursor = (
           rows.last['sort_timestamp'] as String,
