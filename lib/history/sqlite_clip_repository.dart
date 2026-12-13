@@ -51,8 +51,14 @@ class SqliteClipRepository
   Future<List<ClipItem>> load() async {
     final database = await _open();
     try {
+      // Never label an older read snapshot with a newer external commit.
+      final version = _dataVersion(database);
       final clips = _readClips(database);
-      _persistence.recordLoad(clips, _dataVersion(database));
+      if (_dataVersion(database) == version) {
+        _persistence.recordLoad(clips, version);
+      } else {
+        _persistence.invalidate();
+      }
       return clips;
     } on ClipRepositoryException {
       _persistence.invalidate();
@@ -90,12 +96,10 @@ class SqliteClipRepository
         generateLegacyEmbeddings: generateLegacyEmbeddings,
       );
       database.execute('COMMIT');
-      // Publish the snapshot only after SQLite confirms the commit.
-      _persistence.recordSave(
-        plan.applyCommitted(),
-        _dataVersion(database),
-        stats,
-      );
+      // Our own commit does not change this connection's data_version.
+      // Retain the version observed under the writer lock: another connection
+      // may commit immediately after COMMIT, before this cache is published.
+      _persistence.recordSave(plan.applyCommitted(), version, stats);
     } on Object catch (error) {
       try {
         database.execute('ROLLBACK');
