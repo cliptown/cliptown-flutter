@@ -30,6 +30,7 @@ import 'package:sqlite3/sqlite3.dart';
 import '../clip_item.dart';
 import '../clip_repository.dart';
 import 'eviction_planner.dart';
+import 'storage_lifetime_lock.dart';
 
 const int localClipSchemaVersion = 2;
 const int maxVectorDimensions = 2048;
@@ -117,18 +118,26 @@ base class LocalClipDatabase
 
   final String path;
   Database? _database;
+  StorageLifetimeLock? _lifetimeLock;
+  bool _closed = false;
 
   Database get database => _open();
 
   Database _open() {
+    if (_closed) throw StateError('local history connection is closed');
     if (_database case final database?) return database;
-    if (path != ':memory:') {
-      Directory(File(path).parent.path).createSync(recursive: true);
-    }
-    final database = path == ':memory:'
-        ? sqlite3.openInMemory()
-        : sqlite3.open(path);
+    StorageLifetimeLock? lock;
+    Database? opened;
     try {
+      if (path != ':memory:') {
+        final directory = File(path).parent;
+        directory.createSync(recursive: true);
+        lock = StorageLifetimeLock.acquire(directory.path);
+      }
+      final database = path == ':memory:'
+          ? sqlite3.openInMemory()
+          : sqlite3.open(path);
+      opened = database;
       final version =
           database.select('PRAGMA user_version').single.columnAt(0) as int;
       if (version > localClipSchemaVersion) {
@@ -151,12 +160,14 @@ base class LocalClipDatabase
       database.execute('PRAGMA journal_size_limit = 67108864');
       _createSchema(database);
       database.execute('PRAGMA user_version = $localClipSchemaVersion');
+      _database = database;
+      _lifetimeLock = lock;
+      return database;
     } on Object {
-      database.close();
+      opened?.close();
+      lock?.close();
       rethrow;
     }
-    _database = database;
-    return database;
   }
 
   static void _createSchema(Database db) {
@@ -690,8 +701,11 @@ base class LocalClipDatabase
 
   @override
   Future<void> close() async {
+    _closed = true;
     _database?.close();
     _database = null;
+    _lifetimeLock?.close();
+    _lifetimeLock = null;
   }
 
   static ClipItem _clipFromRow(Row row) {
