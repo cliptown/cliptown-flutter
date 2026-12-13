@@ -28,12 +28,22 @@ void main() {
       tester
           .widget<Tooltip>(find.byKey(const Key('security-boundary-copy')))
           .message,
-      startsWith('History is encrypted locally.'),
+      startsWith('History is stored only on this device.'),
     );
+    // Item 11: the tagline shares the logo's row, left of the Bluetooth
+    // button, in a smaller font than the name.
+    final headline = tester.getRect(find.byKey(const Key('app-headline')));
+    final logo = tester.getRect(find.byKey(const Key('app-logo')));
+    final bluetooth = tester.getRect(find.byKey(const Key('nearby-share')));
+    expect((headline.center.dy - logo.center.dy).abs(), lessThan(6));
+    expect(headline.left, greaterThan(logo.right));
+    expect(headline.right, lessThanOrEqualTo(bluetooth.left));
     expect(
-      find.text(RegExp(r'^History is encrypted locally').pattern),
-      findsNothing,
+      tester.getSize(find.byKey(const Key('app-headline'))).height,
+      lessThan(tester.getSize(find.text('ClipTown')).height),
     );
+    // Item 13: no keyboard-instruction line under search.
+    expect(find.textContaining('Return copies'), findsNothing);
     expect(find.text('Deploy command'), findsOneWidget);
     expect(find.text('Skyline logo'), findsOneWidget);
 
@@ -155,19 +165,12 @@ void main() {
       expect(stateMachine.state.lifecycle, AppLifecyclePhase.foreground);
       expect(stateMachine.state.vault, AppVaultState.locked);
       expect(find.text('Deploy command'), findsNothing);
-      // The lock stays visible in the red banner; the longer explanation is
-      // the headline's tooltip.
+      // An unopenable local history stays visible in the red banner.
       expect(
-        find.text('Encrypted history is locked. Capture remains off.'),
+        find.text('Local history could not be opened. Capture remains off.'),
         findsOneWidget,
       );
-      expect(
-        tester
-            .widget<Tooltip>(find.byKey(const Key('security-boundary-copy')))
-            .message,
-        'Encrypted history is locked. ClipTown refuses to capture or fall '
-        'back to plaintext.',
-      );
+      expect(find.textContaining('Encrypted history is locked'), findsNothing);
       final addButton = tester.widget<FloatingActionButton>(
         find.byKey(const Key('add-manual-clip')),
       );

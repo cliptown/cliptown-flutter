@@ -4,41 +4,37 @@ import 'package:flutter/material.dart';
 /// laying all of that out inside a list row would stall the UI.
 const int maxPreviewCharacters = 20000;
 
-/// How much taller a clicked clip row grows when its text already fits.
-const double expandedRowGrowth = 0.15;
+/// Tallest an expanded clip preview gets before it scrolls internally.
+const double expandedPreviewMaxHeight = 360;
 
-/// How much taller it grows when the text is longer than the collapsed row
-/// (it then becomes scrollable inside the extra room).
-const double expandedOverflowRowGrowth = 0.25;
-
-/// The text of one clip row.
+/// The text of one clip row (item 7).
 ///
-/// Collapsed, the text is limited to [collapsedLines] (with an ellipsis when it
-/// is longer). The row owner expands it by passing [extraHeight] > 0 (the
-/// animated extra room, 15% of the row): the text area grows by that much and
-/// becomes scrollable when the clip is longer than the space. The scrollbar is
-/// shown only while the pointer is over the text and hides when it leaves.
-/// Scrolling lives only inside an expanded row, so wheel scrolling over the
-/// history list is never captured by a row the user is not reading.
+/// Collapsed ([expansion] == 0), the text is limited to [collapsedLines] with
+/// an ellipsis and **never scrolls**, so wheel scrolling over the history list
+/// is never captured by a row. Expanded ([expansion] animates to 1, after a
+/// double-click, or a single click on the selected row), the preview grows to
+/// show the whole clip, up to [maxExpandedHeight]; only then, and only when
+/// the clip is longer than that, does it scroll inside the row. The scrollbar
+/// is shown only while the pointer is over the text.
 class ClipContentPreview extends StatefulWidget {
   const ClipContentPreview({
     super.key,
     required this.text,
     this.style,
     this.collapsedLines = 3,
-    this.extraHeight = 0,
-    this.overflowExtraHeight = 0,
+    this.expansion = 0,
+    this.maxExpandedHeight = expandedPreviewMaxHeight,
   });
 
   final String text;
   final TextStyle? style;
   final int collapsedLines;
 
-  /// Extra height granted by an expanded row whose text fits; 0 collapsed.
-  final double extraHeight;
+  /// Expansion progress, 0 (collapsed) to 1 (fully expanded).
+  final double expansion;
 
-  /// Extra height used instead when the text overflows the collapsed lines.
-  final double overflowExtraHeight;
+  /// Height cap of the fully expanded preview.
+  final double maxExpandedHeight;
 
   @override
   State<ClipContentPreview> createState() => _ClipContentPreviewState();
@@ -51,10 +47,7 @@ class _ClipContentPreviewState extends State<ClipContentPreview> {
   @override
   void didUpdateWidget(ClipContentPreview oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final collapsedNow =
-        widget.extraHeight <= 0 &&
-        widget.overflowExtraHeight <= 0 &&
-        (oldWidget.extraHeight > 0 || oldWidget.overflowExtraHeight > 0);
+    final collapsedNow = widget.expansion <= 0 && oldWidget.expansion > 0;
     if ((collapsedNow || oldWidget.text != widget.text) &&
         _scrollController.hasClients) {
       _scrollController.jumpTo(0);
@@ -98,10 +91,8 @@ class _ClipContentPreviewState extends State<ClipContentPreview> {
         final collapsedHeight = clipped.height;
         clipped.dispose();
 
-        final extra = overflows
-            ? widget.overflowExtraHeight
-            : widget.extraHeight;
-        if (extra <= 0) {
+        // Text that fits needs no expansion at all.
+        if (widget.expansion <= 0 || !overflows) {
           if (!overflows) {
             return Text(
               text,
@@ -111,8 +102,8 @@ class _ClipContentPreviewState extends State<ClipContentPreview> {
           }
           return Tooltip(
             message:
-                'Click the row to make it taller and scroll the whole clip. '
-                'Click anywhere else to shrink it.',
+                'Double-click the row (or click it again once selected) to '
+                'show the whole clip. Click anywhere else to shrink it.',
             child: Text(
               text,
               key: const Key('clip-preview-collapsed'),
@@ -123,10 +114,19 @@ class _ClipContentPreviewState extends State<ClipContentPreview> {
           );
         }
 
-        final height = collapsedHeight + extra;
         final full = painter();
-        final scrollable = full.height > height;
+        final fullHeight = full.height;
         full.dispose();
+        final target = fullHeight < widget.maxExpandedHeight
+            ? fullHeight
+            : widget.maxExpandedHeight;
+        final progress = widget.expansion.clamp(0.0, 1.0);
+        final height =
+            collapsedHeight +
+            (target - collapsedHeight).clamp(0.0, double.infinity) * progress;
+        // Scroll only once fully open and only when the clip is taller than
+        // the cap: no nested scrolling while the row animates.
+        final scrollable = progress >= 1 && fullHeight > height + 0.5;
 
         return MouseRegion(
           onEnter: (_) => _setHovering(true),

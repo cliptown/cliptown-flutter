@@ -552,99 +552,144 @@ void main() {
     matching: find.byType(Card),
   );
 
-  testWidgets('clicking a row makes it 15% taller; clicking elsewhere shrinks '
-      'it back', (tester) async {
-    await _pump(tester);
-    final before = tester.getSize(rowCard('security-notes')).height;
+  // Item 7: rows never scroll on their own. A click selects; a click on the
+  // selected row (and therefore a double-click) expands it to show the whole
+  // clip, up to [expandedPreviewMaxHeight], scrolling only beyond that.
+  Future<ClipStore> textStore(Map<String, int> linesById) async {
+    final store = ClipStore(
+      repository: MemoryClipRepository(
+        seed: <ClipItem>[
+          for (final (index, MapEntry(key: id, value: lines))
+              in linesById.entries.indexed)
+            ClipItem(
+              id: id,
+              kind: ClipKind.text,
+              title: 'Note $id',
+              text: List<String>.generate(
+                lines,
+                (i) => '$id line $i',
+              ).join('\n'),
+              createdAt: demoFixtureBase.subtract(Duration(minutes: index)),
+              lastUsedAt: demoFixtureBase.subtract(Duration(minutes: index)),
+            ),
+        ],
+      ),
+      clock: demoClock,
+    );
+    await store.initialize();
+    return store;
+  }
 
-    await tester.tap(find.text('Security notes'));
-    await tester.pumpAndSettle();
+  Future<void> click(WidgetTester tester, Finder target) async {
+    await tester.tap(target);
+    await tester.pumpAndSettle(const Duration(milliseconds: 400));
+  }
+
+  testWidgets('one click only selects; a click on the selected row expands it '
+      'to the whole clip; clicking elsewhere shrinks it', (tester) async {
+    final store = await textStore(<String, int>{'top': 1, 'mid': 8});
+    await _pump(tester, store: store);
+    final collapsed = tester.getSize(rowCard('mid')).height;
+    expect(find.byKey(const Key('clip-preview-collapsed')), findsOneWidget);
+
+    await click(tester, find.text('Note mid'));
+    expect(tester.getSize(rowCard('mid')).height, closeTo(collapsed, 0.5));
+    expect(find.byKey(const Key('clip-preview-expanded')), findsNothing);
+
+    await click(tester, find.text('Note mid'));
+    final expanded = find.byKey(const Key('clip-preview-expanded'));
+    expect(expanded, findsOneWidget);
+    expect(tester.getSize(rowCard('mid')).height, greaterThan(collapsed + 40));
     expect(
-      tester.getSize(rowCard('security-notes')).height,
-      closeTo(before * 1.15, 1),
+      tester.getSize(expanded).height,
+      lessThan(expandedPreviewMaxHeight),
+      reason: '8 lines fit: shown whole',
+    );
+    expect(
+      tester
+          .widget<SingleChildScrollView>(
+            find.descendant(
+              of: expanded,
+              matching: find.byType(SingleChildScrollView),
+            ),
+          )
+          .physics,
+      isA<NeverScrollableScrollPhysics>(),
+      reason: 'a clip that fits never scrolls inside its row',
     );
 
-    await tester.tap(find.byKey(const Key('clip-search')));
-    await tester.pumpAndSettle();
-    expect(
-      tester.getSize(rowCard('security-notes')).height,
-      closeTo(before, 0.5),
-    );
+    await click(tester, find.byKey(const Key('clip-search')));
+    expect(tester.getSize(rowCard('mid')).height, closeTo(collapsed, 0.5));
   });
 
-  testWidgets('clicking another row moves the expansion to it', (tester) async {
-    await _pump(tester);
-    final deployBefore = tester.getSize(rowCard('deploy-command')).height;
-    final notesBefore = tester.getSize(rowCard('security-notes')).height;
+  testWidgets('the selected row expands with a single click', (tester) async {
+    final store = await textStore(<String, int>{'mid': 8, 'other': 1});
+    await _pump(tester, store: store);
+    await click(tester, find.text('Note mid'));
+    expect(find.byKey(const Key('clip-preview-expanded')), findsOneWidget);
+  });
 
-    await tester.tap(find.text('Deploy command'));
+  testWidgets('double-clicking an unselected row expands it', (tester) async {
+    final store = await textStore(<String, int>{'first': 1, 'mid': 8});
+    await _pump(tester, store: store);
+    await tester.tap(find.text('Note mid'));
+    await tester.pump(const Duration(milliseconds: 60));
+    await tester.tap(find.text('Note mid'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Security notes'));
-    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('clip-preview-expanded')), findsOneWidget);
+  });
 
-    expect(
-      tester.getSize(rowCard('deploy-command')).height,
-      closeTo(deployBefore, 0.5),
-    );
-    expect(
-      tester.getSize(rowCard('security-notes')).height,
-      closeTo(notesBefore * 1.15, 1),
-    );
+  testWidgets('clicking another row moves the selection and shrinks the '
+      'expanded row', (tester) async {
+    final store = await textStore(<String, int>{'top': 1, 'a': 8, 'b': 8});
+    await _pump(tester, store: store);
+    final aCollapsed = tester.getSize(rowCard('a')).height;
+    await click(tester, find.text('Note a'));
+    await click(tester, find.text('Note a'));
+    expect(tester.getSize(rowCard('a')).height, greaterThan(aCollapsed));
+
+    await click(tester, find.text('Note b'));
+    expect(tester.getSize(rowCard('a')).height, closeTo(aCollapsed, 0.5));
+    expect(find.byKey(const Key('clip-preview-expanded')), findsNothing);
+    await click(tester, find.text('Note b'));
+    expect(find.byKey(const Key('clip-preview-expanded')), findsOneWidget);
   });
 
   testWidgets('Escape shrinks an expanded row before anything else', (
     tester,
   ) async {
-    final h = await _pump(tester);
-    final before = tester.getSize(rowCard('security-notes')).height;
-    await tester.tap(find.text('Security notes'));
-    await tester.pumpAndSettle();
+    final store = await textStore(<String, int>{'top': 1, 'mid': 8});
+    final h = await _pump(tester, store: store);
+    final before = tester.getSize(rowCard('mid')).height;
+    await click(tester, find.text('Note mid'));
+    await click(tester, find.text('Note mid'));
+    expect(tester.getSize(rowCard('mid')).height, greaterThan(before));
     await _press(tester, LogicalKeyboardKey.escape);
-    expect(
-      tester.getSize(rowCard('security-notes')).height,
-      closeTo(before, 0.5),
-    );
+    expect(tester.getSize(rowCard('mid')).height, closeTo(before, 0.5));
     expect(h.shell.dismissals, 0);
   });
 
   testWidgets(
-    'a long clip scrolls inside its expanded row; the scrollbar shows '
-    'only while hovered',
+    'a long clip expands to the height cap and scrolls only inside it; the '
+    'scrollbar shows only while hovered',
     (tester) async {
-      final store = ClipStore(
-        repository: MemoryClipRepository(
-          seed: <ClipItem>[
-            ClipItem(
-              id: 'long',
-              kind: ClipKind.text,
-              title: 'Long note',
-              text: List<String>.generate(40, (i) => 'line $i').join('\n'),
-              createdAt: demoFixtureBase,
-              lastUsedAt: demoFixtureBase,
-            ),
-          ],
-        ),
-        clock: demoClock,
-      );
-      await store.initialize();
+      final store = await textStore(<String, int>{'top': 1, 'long': 80});
       await _pump(tester, store: store);
       expect(find.byKey(const Key('clip-preview-collapsed')), findsOneWidget);
       final collapsedRow = tester.getSize(rowCard('long')).height;
 
-      await tester.tap(find.text('Long note'));
-      await tester.pumpAndSettle();
+      await click(tester, find.text('Note long'));
+      await click(tester, find.text('Note long'));
       final expanded = find.byKey(const Key('clip-preview-expanded'));
       expect(expanded, findsOneWidget);
       expect(
-        tester.getSize(rowCard('long')).height,
-        closeTo(collapsedRow * 1.25, 1),
+        tester.getSize(expanded).height,
+        closeTo(expandedPreviewMaxHeight, 0.5),
       );
       bool thumbShown() => tester
           .widget<Scrollbar>(find.byKey(const Key('clip-preview-scrollbar')))
           .thumbVisibility!;
       expect(thumbShown(), isFalse, reason: 'not hovered yet');
-      // The scroll area spans the row, so the scrollbar is at the right edge
-      // even though every line ("line N") is short.
       expect(
         tester.getRect(expanded).right,
         closeTo(tester.getRect(find.byKey(const Key('clip-long'))).right, 0.5),
@@ -668,8 +713,7 @@ void main() {
       expect(thumbShown(), isFalse, reason: 'hidden once the cursor leaves');
       expect(expanded, findsOneWidget, reason: 'still expanded until a click');
 
-      await tester.tap(find.byKey(const Key('clip-search')));
-      await tester.pumpAndSettle();
+      await click(tester, find.byKey(const Key('clip-search')));
       expect(find.byKey(const Key('clip-preview-collapsed')), findsOneWidget);
       expect(
         tester.getSize(rowCard('long')).height,
@@ -754,10 +798,7 @@ void main() {
     final toast = find.byKey(const Key('status-toast'));
     expect(toast, findsOneWidget);
     expect(
-      find.descendant(
-        of: toast,
-        matching: find.text('Already in history'),
-      ),
+      find.descendant(of: toast, matching: find.text('Already in history')),
       findsOneWidget,
     );
     expect(tester.widget<SnackBar>(toast).showCloseIcon, isTrue);
