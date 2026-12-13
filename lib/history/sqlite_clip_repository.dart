@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -13,6 +14,7 @@ import 'clip_item.dart';
 import 'clip_repository.dart';
 import 'encrypted_clip_repository.dart';
 import 'local_embedding.dart';
+import 'storage/storage_lifetime_lock.dart';
 
 const String _databaseKeyName = 'cliptown.clip-history.sqlite.v1.key';
 const int _maxClipCount = 100000;
@@ -35,6 +37,7 @@ class SqliteClipRepository
     Cipher? keyGenerator,
     this.generateLegacyEmbeddings = true,
     this.maxSerializedHistoryBytes,
+    this.useStorageLifetimeLock = false,
   }) : _keyGenerator = keyGenerator ?? AesGcm.with256bits() {
     final limit = maxSerializedHistoryBytes;
     if (limit != null) RangeError.checkValueInInterval(limit, 1, 1 << 40);
@@ -47,7 +50,22 @@ class SqliteClipRepository
   // Opt-in logical UTF-8 JSON budget, not a physical disk/WAL limit.
   // Existing oversized vaults remain readable and can shrink.
   final int? maxSerializedHistoryBytes;
+  final bool useStorageLifetimeLock;
   Database? _database;
+  StorageLifetimeLock? _lifetimeLock;
+  Future<void> _accessTail = Future<void>.value();
+
+  // Serialize open, use, close and explicit clear within this instance.
+  // Otherwise an asynchronous key lookup can race with a second open or close.
+  Future<T> _serialize<T>(FutureOr<T> Function() action) {
+    final result = _accessTail.then<T>((_) => action());
+    _accessTail = result.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    return result;
+  }
+
   final ClipPersistenceState _persistence = ClipPersistenceState();
 
   /// Metadata from the last successfully committed transaction; useful for
@@ -55,7 +73,7 @@ class SqliteClipRepository
   ClipWriteStats lastWriteStats() => _persistence.lastStats();
 
   @override
-  Future<List<ClipItem>> load() async {
+  Future<List<ClipItem>> load() => _serialize(() async {
     final database = await _open();
     try {
       // Never label an older read snapshot with a newer external commit.
@@ -77,10 +95,10 @@ class SqliteClipRepository
         error,
       );
     }
-  }
+  });
 
   @override
-  Future<void> save(List<ClipItem> clips) async {
+  Future<void> save(List<ClipItem> clips) => _serialize(() async {
     if (clips.length > _maxClipCount) {
       throw const ClipRepositoryException('clip count exceeds SQLite limit');
     }
@@ -125,7 +143,7 @@ class SqliteClipRepository
         error,
       );
     }
-  }
+  });
 
   bool _admitsPlan(Database database, ClipWritePlan plan) {
     final limit = maxSerializedHistoryBytes;
@@ -189,7 +207,7 @@ class SqliteClipRepository
   Future<List<SqliteVectorSearchResult>> vectorSearch(
     String query, {
     int limit = 20,
-  }) async {
+  }) => _serialize(() async {
     if (limit < 1 || limit > 1000) {
       throw const FormatException('vector search limit is out of bounds');
     }
@@ -219,7 +237,7 @@ class SqliteClipRepository
       return byDistance != 0 ? byDistance : left.clipId.compareTo(right.clipId);
     });
     return results.take(limit).toList(growable: false);
-  }
+  });
 
   @override
   Future<List<String>> semanticSearchIds(String query, {int limit = 20}) async {
@@ -230,48 +248,71 @@ class SqliteClipRepository
         .toList(growable: false);
   }
 
-  Future<int> embeddingCount() async {
+  Future<int> embeddingCount() => _serialize(() async {
     final rows = (await _open()).select(
       'SELECT count(*) AS count FROM clip_embeddings',
     );
     return rows.single['count'] as int;
+  });
+
+  @override
+  Future<void> close() => _serialize(() {
+    _closeDatabase();
+    _releaseLifetimeLock();
+  });
+
+  void _closeDatabase() {
+    _database?.close();
+    _database = null;
+    _persistence.invalidate();
+  }
+
+  void _releaseLifetimeLock() {
+    _lifetimeLock?.close();
+    _lifetimeLock = null;
+  }
+
+  void _acquireLifetimeLock() {
+    if (!useStorageLifetimeLock || _lifetimeLock != null) return;
+    final directory = File(path).parent;
+    directory.createSync(recursive: true);
+    _lifetimeLock = StorageLifetimeLock.acquire(directory.path);
   }
 
   @override
-  Future<void> close() async {
-    final database = _database;
-    _database = null;
-    _persistence.invalidate();
-    database?.close();
-  }
-
-  @override
-  Future<void> clear() async {
-    final database = _database;
-    _database = null;
-    _persistence.invalidate();
-    database?.close();
+  Future<void> clear() => _serialize(() async {
     try {
-      for (final suffix in <String>['', '-wal', '-shm']) {
-        final file = File('$path$suffix');
-        if (await file.exists()) await file.delete();
+      _acquireLifetimeLock();
+      _closeDatabase();
+      // Explicit clear keeps the sentinel locked through file and key removal.
+      // Never delete the sentinel itself.
+      try {
+        for (final suffix in <String>['', '-wal', '-shm']) {
+          final file = File('$path$suffix');
+          if (await file.exists()) await file.delete();
+        }
+        await secretStore.delete(_databaseKeyName);
+      } finally {
+        _releaseLifetimeLock();
       }
-      await secretStore.delete(_databaseKeyName);
     } on Object catch (error) {
       throw ClipRepositoryException(
         'encrypted SQLite vault clear failed',
         error,
       );
     }
-  }
+  });
 
   Future<Database> _open() async {
     if (_database case final database?) return database;
+    Database? opened;
     try {
+      _acquireLifetimeLock();
       final key = await _readOrCreateKey();
       final file = File(path);
       await file.parent.create(recursive: true);
       final database = sqlite3.open(path);
+      opened = database;
       final keyHex = key
           .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
           .join();
@@ -280,7 +321,6 @@ class SqliteClipRepository
       final cipherVersion = database.select('PRAGMA cipher_version');
       final multipleCiphers = database.select('PRAGMA cipher');
       if (cipherVersion.isEmpty && multipleCiphers.isEmpty) {
-        database.close();
         throw const ClipRepositoryException(
           'SQLite encryption provider is unavailable; refusing plaintext storage',
         );
@@ -313,9 +353,13 @@ class SqliteClipRepository
       database.select('SELECT count(*) FROM clips');
       _database = database;
       return database;
-    } on ClipRepositoryException {
-      rethrow;
     } on Object catch (error) {
+      // Release only after any partially opened SQLite handle is closed.
+      // If close fails, preserve the handle and guard for an explicit close.
+      _database = opened;
+      _closeDatabase();
+      _releaseLifetimeLock();
+      if (error is ClipRepositoryException) rethrow;
       throw ClipRepositoryException(
         'encrypted SQLite vault could not be opened',
         error,
@@ -357,5 +401,6 @@ Future<SqliteClipRepository> createPlatformSqliteClipRepository({
     path: path,
     secretStore: FlutterSecureVaultSecretStore(),
     generateLegacyEmbeddings: generateLegacyEmbeddings,
+    useStorageLifetimeLock: true,
   );
 }
