@@ -1816,6 +1816,28 @@ class _ClipCard extends StatelessWidget {
   }
 }
 
+/// Decoded thumbnail sources, by clip id (most recent last). Reusing the same
+/// bytes object keeps the image cache key stable, so a rebuild hits the cache
+/// instead of decoding (and caching) another copy. Bounded: only rows near the
+/// viewport need it.
+final Map<String, (ClipItem, Uint8List)> _thumbnailSources =
+    <String, (ClipItem, Uint8List)>{};
+const int _maxThumbnailSources = 48;
+
+Uint8List _thumbnailBytes(ClipItem clip) {
+  final cached = _thumbnailSources.remove(clip.id);
+  if (cached != null && identical(cached.$1.dataBase64, clip.dataBase64)) {
+    _thumbnailSources[clip.id] = cached;
+    return cached.$2;
+  }
+  final bytes = base64Decode(clip.dataBase64!);
+  _thumbnailSources[clip.id] = (clip, bytes);
+  while (_thumbnailSources.length > _maxThumbnailSources) {
+    _thumbnailSources.remove(_thumbnailSources.keys.first);
+  }
+  return bytes;
+}
+
 class _ClipPreview extends StatelessWidget {
   const _ClipPreview({required this.clip});
 
@@ -1841,12 +1863,18 @@ class _ClipPreview extends StatelessWidget {
       }
     }
     if (clip.kind == ClipKind.image && clip.dataBase64 != null) {
+      final bytes = _thumbnailBytes(clip);
+      // Decode at thumbnail size: a full-resolution decode of a 5K
+      // screenshot is ~59 MB of pixels for a 56 px square.
+      final cacheSize = (56 * MediaQuery.devicePixelRatioOf(context)).ceil();
       return ClipRRect(
         borderRadius: BorderRadius.circular(8),
         child: Image.memory(
-          base64Decode(clip.dataBase64!),
+          bytes,
           width: 56,
           height: 56,
+          cacheWidth: cacheSize,
+          gaplessPlayback: true,
           fit: BoxFit.cover,
           errorBuilder: (_, _, _) =>
               const _KindAvatar(label: 'I', tooltip: 'Image'),

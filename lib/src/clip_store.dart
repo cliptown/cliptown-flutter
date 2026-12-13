@@ -31,9 +31,9 @@ class ClipStore extends ChangeNotifier {
   /// on disk and are reachable through full-text search.
   static const int maxWindowItems = 5000;
 
-  /// Upper bound on clip payload bytes held in memory (~256 MiB of the
+  /// Upper bound on clip payload bytes held in memory (~128 MiB of the
   /// 0.8 GB process budget; see `lib/startup/memory_guard.dart`).
-  static const int maxWindowBytes = 256 << 20;
+  static const int maxWindowBytes = 128 << 20;
 
   final ClipRepository _repository;
   final DateTime Function() _clock;

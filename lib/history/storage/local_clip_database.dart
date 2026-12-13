@@ -33,6 +33,9 @@ import 'eviction_planner.dart';
 
 const int localClipSchemaVersion = 2;
 const int maxVectorDimensions = 2048;
+
+/// Payload cap for one full-text search result set.
+const int maxSearchBytes = 32 << 20;
 const String localClipDatabaseFileName = 'clip-history.v2.db';
 
 /// Repository that can persist a change set instead of the whole history.
@@ -241,8 +244,7 @@ base class LocalClipDatabase
     required int maxItems,
     required int maxBytes,
   }) async {
-    final db = _open();
-    final rows = db.select(
+    return _collectWithin(
       '''
       SELECT c.*, b.data AS blob
       FROM clips c LEFT JOIN clip_blobs b USING (clip_id)
@@ -250,17 +252,35 @@ base class LocalClipDatabase
       LIMIT ?
       ''',
       <Object?>[maxItems],
+      maxBytes,
     );
-    final result = <ClipItem>[];
-    var bytes = 0;
-    for (final row in rows) {
-      final size = row['byte_size'] as int;
-      final pinned = row['pinned'] == 1;
-      if (!pinned && result.isNotEmpty && bytes + size > maxBytes) break;
-      bytes += size;
-      result.add(_clipFromRow(row));
+  }
+
+  /// Reads rows one at a time and stops at [maxBytes] of payload, so a large
+  /// history is never materialised in memory just to be trimmed (a plain
+  /// `select` loads every row, blobs included, before returning).
+  List<ClipItem> _collectWithin(
+    String sql,
+    List<Object?> parameters,
+    int maxBytes,
+  ) {
+    final statement = _open().prepare(sql);
+    try {
+      final cursor = statement.selectCursor(parameters);
+      final result = <ClipItem>[];
+      var bytes = 0;
+      while (cursor.moveNext()) {
+        final row = cursor.current;
+        final size = row['byte_size'] as int;
+        final pinned = row['pinned'] == 1;
+        if (!pinned && result.isNotEmpty && bytes + size > maxBytes) break;
+        bytes += size;
+        result.add(_clipFromRow(row));
+      }
+      return result;
+    } finally {
+      statement.close();
     }
-    return result;
   }
 
   Future<ClipItem?> findById(String id) async {
@@ -279,7 +299,9 @@ base class LocalClipDatabase
   Future<List<ClipItem>> fullTextSearch(String query, {int limit = 50}) async {
     final match = ftsMatchExpression(query);
     if (match == null) return const <ClipItem>[];
-    final rows = _open().select(
+    // Search results are capped at 32 MiB of payload: a query matching many
+    // large images must not spike memory.
+    return _collectWithin(
       '''
       SELECT c.*, b.data AS blob
       FROM clips_fts f
@@ -290,8 +312,8 @@ base class LocalClipDatabase
       LIMIT ?
       ''',
       <Object?>[match, limit.clamp(1, 500)],
+      maxSearchBytes,
     );
-    return rows.map(_clipFromRow).toList(growable: false);
   }
 
   /// Turns free text into a safe FTS5 prefix query (`"foo"* "bar"*`), or null.

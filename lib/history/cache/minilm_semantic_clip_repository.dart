@@ -83,7 +83,9 @@ final class MiniLmSemanticClipRepository
     } else {
       await inner.save(current);
     }
-    _tryReconcile(current);
+    // Incremental: re-hashing and reconciling the whole window on every
+    // capture was O(history) work per copy.
+    _guardIndex(() => _reconcileChanges(upserts, deletedIds));
   }
 
   @override
@@ -118,10 +120,13 @@ final class MiniLmSemanticClipRepository
         : const <ClipItem>[];
   }
 
-  void _tryReconcile(List<ClipItem> clips) {
+  void _tryReconcile(List<ClipItem> clips) =>
+      _guardIndex(() => _reconcile(clips));
+
+  void _guardIndex(void Function() work) {
     if (!_indexAvailable) return;
     try {
-      _reconcile(clips);
+      work();
     } on Object {
       _indexAvailable = false;
       _pending.clear();
@@ -160,6 +165,68 @@ final class MiniLmSemanticClipRepository
     }
     _database = database;
     return database;
+  }
+
+  /// Applies one write's changes to the index: O(changed items).
+  void _reconcileChanges(List<ClipItem> upserts, Set<String> deletedIds) {
+    if (upserts.isEmpty && deletedIds.isEmpty) return;
+    final db = _open();
+    final remove = db.prepare('DELETE FROM vectors WHERE clip_id = ?');
+    final upsert = db.prepare('''
+      INSERT INTO vectors (
+        clip_id, source_hash, model_id, dimensions, embedding, indexed_at
+      ) VALUES (?, ?, ?, ?, NULL, NULL)
+      ON CONFLICT(clip_id) DO UPDATE SET
+        source_hash = excluded.source_hash,
+        model_id = excluded.model_id,
+        dimensions = excluded.dimensions,
+        embedding = NULL,
+        indexed_at = NULL
+      WHERE vectors.source_hash != excluded.source_hash
+         OR vectors.model_id != excluded.model_id
+         OR vectors.dimensions != excluded.dimensions
+    ''');
+    final missing = db.prepare(
+      'SELECT 1 FROM vectors WHERE clip_id = ? AND embedding IS NULL',
+    );
+    db.execute('BEGIN IMMEDIATE');
+    try {
+      for (final id in deletedIds) {
+        remove.execute(<Object?>[id]);
+        _pending.remove(id);
+      }
+      for (final clip in upserts) {
+        final text = clip.text;
+        if (text == null || text.trim().isEmpty) {
+          remove.execute(<Object?>[clip.id]);
+          _pending.remove(clip.id);
+          continue;
+        }
+        final hash = sha256.convert(utf8.encode(text)).toString();
+        upsert.execute(<Object?>[
+          clip.id,
+          hash,
+          model.modelId,
+          localEmbeddingDimensions,
+        ]);
+        if (missing.select(<Object?>[clip.id]).isNotEmpty) {
+          _pending[clip.id] = (text, hash);
+        } else {
+          _pending.remove(clip.id);
+        }
+      }
+      db.execute('COMMIT');
+    } on Object {
+      db.execute('ROLLBACK');
+      rethrow;
+    } finally {
+      remove.close();
+      upsert.close();
+      missing.close();
+    }
+    // In-flight embeddings stay valid: their UPDATE matches on source_hash,
+    // so a stale one cannot overwrite a changed clip. No generation bump.
+    _startIndexing();
   }
 
   void _reconcile(List<ClipItem> clips) {
@@ -312,7 +379,15 @@ final class MiniLmSemanticClipRepository
             .isEmpty) {
       return;
     }
-    final clips = await history.load();
+    // Bounded: never pull a whole (possibly multi-GB) history into memory
+    // just to find unindexed text.
+    final inner = history;
+    final clips = inner is IncrementalClipRepository
+        ? await (inner as IncrementalClipRepository).loadWindow(
+            maxItems: 5000,
+            maxBytes: 64 << 20,
+          )
+        : await inner.load();
     if (generation != _generation ||
         !_indexAvailable ||
         _indexing != null ||

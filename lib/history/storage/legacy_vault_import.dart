@@ -73,8 +73,8 @@ final class LegacyImportResult {
           ? null
           : 'Imported $imported items from your old encrypted history',
     LegacyImportStatus.keyUnavailable =>
-      'Old encrypted history could not be unlocked yet; it is kept unchanged. '
-          'New clips are saved normally.',
+      'Old encrypted history was not unlocked, so it is kept unchanged. New '
+          'clips are saved normally. To import it, use Retry import in Settings.',
     LegacyImportStatus.gaveUp =>
       'Old encrypted history was kept unchanged. Retry the import in Settings.',
     LegacyImportStatus.failed =>
@@ -115,7 +115,10 @@ final class LegacyVaultImporter {
     final legacyBytes = legacyFile.lengthSync();
     final attempts =
         int.tryParse(target.meta('legacy_import_attempts') ?? '') ?? 0;
-    if (!force && attempts >= maxImportAttempts) {
+    // A cancelled Keychain prompt is a choice: do not ask again on every
+    // launch (item 10). Only "Retry import" in Settings (force) asks again.
+    final declined = target.meta('legacy_import_status') == 'key_unavailable';
+    if (!force && (declined || attempts >= maxImportAttempts)) {
       return LegacyImportResult(
         LegacyImportStatus.gaveUp,
         legacyPath: legacyFile.path,
@@ -133,6 +136,7 @@ final class LegacyVaultImporter {
             ? await _sqliteRows(path)
             : await _jsonRows(path);
         if (source == null) {
+          target.setMeta('legacy_import_status', 'key_unavailable');
           return LegacyImportResult(
             LegacyImportStatus.keyUnavailable,
             legacyPath: path,

@@ -105,11 +105,17 @@ Future<ClipTownStartupResources> bootstrapClipTownRuntime({
     );
     localDatabase.database;
     repository = localDatabase;
-    if (isDesktop) {
-      repository = await createPlatformMiniLmRepository(repository);
-    }
   } on Object {
     repository = const _UnavailableClipRepository();
+  }
+  if (isDesktop && repository is LocalClipDatabase) {
+    // Optional on-device semantic search: if it cannot start, history and
+    // capture still work (never a reason to turn capture off).
+    try {
+      repository = await createPlatformMiniLmRepository(repository);
+    } on Object {
+      // Keep plain local history.
+    }
   }
 
   // Persisted settings (item 12) are applied before history loads, so the

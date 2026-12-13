@@ -38,6 +38,23 @@ void main() {
   group('LocalClipDatabase', () {
     late LocalClipDatabase db;
     setUp(() => db = LocalClipDatabase.memory());
+
+    test('search results are capped by payload bytes', () async {
+      await db.applyChanges(
+        upserts: <ClipItem>[
+          for (var i = 0; i < 60; i++) imageClip('shot$i', 1 << 20, at: i),
+        ],
+        deletedIds: const <String>{},
+        current: const <ClipItem>[],
+      );
+      final hits = await db.fullTextSearch('image', limit: 500);
+      final bytes = hits.fold<int>(0, (sum, clip) => sum + clip.byteLength);
+      expect(hits, isNotEmpty);
+      expect(bytes, lessThanOrEqualTo(maxSearchBytes));
+      expect(hits.length, lessThan(60));
+      final window = await db.loadWindow(maxItems: 5000, maxBytes: 8 << 20);
+      expect(window.length, lessThanOrEqualTo(8));
+    });
     tearDown(() => db.close());
 
     test('round-trips text and binary clips, newest first', () async {

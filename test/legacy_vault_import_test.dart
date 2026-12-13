@@ -112,9 +112,10 @@ void main() {
   );
 
   test(
-    'missing key leaves the file untouched and gives up after 3 launches',
+    'a declined Keychain prompt is not repeated on the next launch',
     () async {
       await writeLegacy(5);
+      final savedKeys = Map<String, String>.of(secrets.values);
       secrets.values.clear();
       final target = LocalClipDatabase.memory();
       LegacyVaultImporter importer() => LegacyVaultImporter(
@@ -123,12 +124,10 @@ void main() {
         secretStore: secrets,
         budget: const StorageBudget(),
       );
-      for (var i = 0; i < maxImportAttempts; i++) {
-        expect(
-          (await importer().run()).status,
-          LegacyImportStatus.keyUnavailable,
-        );
-      }
+      expect(
+        (await importer().run()).status,
+        LegacyImportStatus.keyUnavailable,
+      );
       final reads = secrets.reads;
       final final_ = await importer().run();
       expect(final_.status, LegacyImportStatus.gaveUp);
@@ -136,6 +135,12 @@ void main() {
       expect(secrets.reads, reads, reason: 'no more Keychain prompts');
       expect(File('${dir.path}/$legacySqliteFileName').existsSync(), isTrue);
       expect(await target.load(), isEmpty);
+
+      // Settings > Retry import asks again, and succeeds once allowed.
+      secrets.values.addAll(savedKeys);
+      final retried = await importer().run(force: true);
+      expect(retried.status, LegacyImportStatus.imported);
+      expect(await target.load(), hasLength(5));
     },
   );
 }
