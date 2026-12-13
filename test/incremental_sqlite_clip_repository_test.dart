@@ -194,6 +194,73 @@ void main() {
     },
   );
 
+  test(
+    'logical byte admission preserves encrypted history on rejection',
+    () async {
+      final clips = demoClipItems();
+      await repository.save(clips);
+      await repository.close();
+      final bytes = clips.fold<int>(
+        0,
+        (total, clip) => total + utf8.encode(jsonEncode(clip.toJson())).length,
+      );
+      final capped = SqliteClipRepository(
+        path: path,
+        secretStore: secrets,
+        maxSerializedHistoryBytes: bytes,
+      );
+      try {
+        await capped.save(clips);
+        final enlarged = <ClipItem>[
+          clips.first.copyWith(title: '${clips.first.title} é😀'),
+          ...clips.skip(1),
+        ];
+        await expectLater(
+          capped.save(enlarged),
+          throwsA(isA<ClipStorageLimitException>()),
+        );
+        expect(
+          (await capped.load()).map((clip) => clip.toJson()),
+          clips.map((clip) => clip.toJson()),
+        );
+        await capped.save(clips.skip(1).toList());
+        expect(await capped.load(), hasLength(clips.length - 1));
+        await capped.save(clips);
+        expect(await capped.load(), hasLength(clips.length));
+      } finally {
+        await capped.close();
+      }
+    },
+  );
+
+  test('oversized existing history remains readable and can shrink', () async {
+    final clips = demoClipItems();
+    await repository.save(clips);
+    await repository.close();
+    final capped = SqliteClipRepository(
+      path: path,
+      secretStore: secrets,
+      maxSerializedHistoryBytes: 1,
+    );
+    try {
+      expect(await capped.load(), hasLength(clips.length));
+      await capped.save(clips);
+      await expectLater(
+        capped.save(<ClipItem>[
+          clips.first.copyWith(title: '${clips.first.title} more'),
+          ...clips.skip(1),
+        ]),
+        throwsA(isA<ClipStorageLimitException>()),
+      );
+      await capped.save(clips.skip(1).toList());
+      expect(await capped.load(), hasLength(clips.length - 1));
+      await capped.save(const <ClipItem>[]);
+      expect(await capped.load(), isEmpty);
+    } finally {
+      await capped.close();
+    }
+  });
+
   test('an external database update invalidates a cached snapshot', () async {
     final clips = demoClipItems();
     await repository.save(clips);

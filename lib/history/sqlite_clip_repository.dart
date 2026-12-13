@@ -34,12 +34,19 @@ class SqliteClipRepository
     required this.secretStore,
     Cipher? keyGenerator,
     this.generateLegacyEmbeddings = true,
-  }) : _keyGenerator = keyGenerator ?? AesGcm.with256bits();
+    this.maxSerializedHistoryBytes,
+  }) : _keyGenerator = keyGenerator ?? AesGcm.with256bits() {
+    final limit = maxSerializedHistoryBytes;
+    if (limit != null) RangeError.checkValueInInterval(limit, 1, 1 << 40);
+  }
 
   final String path;
   final VaultSecretStore secretStore;
   final Cipher _keyGenerator;
   final bool generateLegacyEmbeddings;
+  // Opt-in logical UTF-8 JSON budget, not a physical disk/WAL limit.
+  // Existing oversized vaults remain readable and can shrink.
+  final int? maxSerializedHistoryBytes;
   Database? _database;
   final ClipPersistenceState _persistence = ClipPersistenceState();
 
@@ -90,6 +97,12 @@ class SqliteClipRepository
             for (final clip in _readClips(database)) clip.id: clip,
           };
       final plan = planClipWrites(before, clips);
+      if (!_admitsPlan(database, plan)) {
+        // Expected admission refusal, not a vault fault. Nothing was written.
+        database.execute('ROLLBACK');
+        _persistence.invalidate();
+        return Future<void>.error(const ClipStorageLimitException());
+      }
       final stats = applyClipWritePlan(
         database,
         plan,
@@ -113,6 +126,40 @@ class SqliteClipRepository
       );
     }
   }
+
+  bool _admitsPlan(Database database, ClipWritePlan plan) {
+    final limit = maxSerializedHistoryBytes;
+    if (limit == null || plan.affectedRows == 0) return true;
+    // Exact UTF-8 JSON delta inside BEGIN IMMEDIATE. No implicit eviction.
+    final previousBytes = _serializedHistoryBytes(database);
+    final removedBytes = <String>[
+      ...plan.deletedIds,
+      ...plan.updated.map((clip) => clip.id),
+    ].fold<int>(0, (total, id) => total + _storedClipBytes(database, id));
+    final addedBytes = <ClipItem>[...plan.inserted, ...plan.updated].fold<int>(
+      0,
+      (total, clip) => total + utf8.encode(jsonEncode(clip.toJson())).length,
+    );
+    final proposedBytes = previousBytes - removedBytes + addedBytes;
+    return proposedBytes <= limit || proposedBytes <= previousBytes;
+  }
+
+  int _storedClipBytes(Database database, String id) =>
+      database.select(
+            'SELECT length(CAST(clip_json AS BLOB)) AS bytes '
+            'FROM clips WHERE clip_id = ?',
+            <Object?>[id],
+          ).single['bytes']
+          as int;
+
+  int _serializedHistoryBytes(Database database) =>
+      database
+              .select(
+                'SELECT coalesce(sum(length(CAST(clip_json AS BLOB))), 0) AS bytes '
+                'FROM clips',
+              )
+              .single['bytes']
+          as int;
 
   List<ClipItem> _readClips(Database database) {
     final rows = database.select(

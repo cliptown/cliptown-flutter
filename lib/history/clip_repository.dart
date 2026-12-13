@@ -51,3 +51,10 @@ class ClipRepositoryException implements Exception {
   @override
   String toString() => 'ClipRepositoryException: $message';
 }
+
+/// Non-destructive rejection of growth beyond a configured logical budget.
+/// This is not a vault corruption or encryption failure.
+class ClipStorageLimitException extends ClipRepositoryException {
+  const ClipStorageLimitException()
+    : super('History storage limit reached; existing clips preserved');
+}
