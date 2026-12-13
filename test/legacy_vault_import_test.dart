@@ -54,14 +54,21 @@ void main() {
       secretStore: secrets,
       generateLegacyEmbeddings: false,
     );
-    await legacy.save(<ClipItem>[for (var i = 0; i < count; i++) _clip(i)]);
+    try {
+      await legacy.save(<ClipItem>[for (var i = 0; i < count; i++) _clip(i)]);
+    } finally {
+      await legacy.close();
+    }
   }
 
   test(
     'imports every row newest first across pages and keeps the file',
     () async {
       await writeLegacy(450);
+      final original = File('${dir.path}/$legacySqliteFileName');
+      final originalBytes = original.readAsBytesSync();
       final target = LocalClipDatabase.memory();
+      addTearDown(target.close);
       final result = await LegacyVaultImporter(
         directory: dir.path,
         target: target,
@@ -74,12 +81,14 @@ void main() {
       expect(loaded.length, 450);
       expect(loaded.first.id, 'legacy-0', reason: 'pinned first');
       expect(loaded[1].id, 'legacy-449');
-      expect(File('${dir.path}/$legacySqliteFileName').existsSync(), isFalse);
+      expect(original.existsSync(), isTrue);
+      expect(original.readAsBytesSync(), originalBytes);
       expect(
         File('${dir.path}/$legacySqliteFileName$importedSuffix').existsSync(),
-        isTrue,
+        isFalse,
       );
-      // A second run finds nothing to do and never touches the Keychain.
+      expect(target.meta('legacy_import_status'), 'staged_unverified');
+      // A second automatic run does not repeat the staging pass or prompt.
       final readsBefore = secrets.reads;
       final again = await LegacyVaultImporter(
         directory: dir.path,
@@ -96,7 +105,10 @@ void main() {
     'import stops at the item budget, keeping the newest and pinned',
     () async {
       await writeLegacy(50);
+      final original = File('${dir.path}/$legacySqliteFileName');
+      final originalBytes = original.readAsBytesSync();
       final target = LocalClipDatabase.memory();
+      addTearDown(target.close);
       final result = await LegacyVaultImporter(
         directory: dir.path,
         target: target,
@@ -108,8 +120,76 @@ void main() {
       expect(ids, contains('legacy-0'));
       expect(ids, contains('legacy-49'));
       expect(ids, isNot(contains('legacy-20')));
+      expect(result.skipped, 39);
+      expect(original.readAsBytesSync(), originalBytes);
+      expect(
+        File('${dir.path}/$legacySqliteFileName$importedSuffix').existsSync(),
+        isFalse,
+      );
+      expect(result.userMessage, contains('migration is not verified'));
+      // Explicit retry with a larger budget can recover previously skipped rows.
+      final retry = await LegacyVaultImporter(
+        directory: dir.path,
+        target: target,
+        secretStore: secrets,
+        budget: const StorageBudget(maxItems: 100),
+      ).run(force: true);
+      expect(retry.imported, 39);
+      expect(await target.load(), hasLength(50));
+      expect(original.readAsBytesSync(), originalBytes);
     },
   );
+
+  test('same ID with changed metadata never overwrites the local row', () async {
+    await writeLegacy(3);
+    final target = LocalClipDatabase.memory();
+    addTearDown(target.close);
+    final local = _clip(1).copyWith(pinned: true, title: 'Local edit');
+    await target.save([local]);
+    final result = await LegacyVaultImporter(
+      directory: dir.path,
+      target: target,
+      secretStore: secrets,
+      budget: const StorageBudget(maxItems: 100),
+    ).run();
+    expect(result.status, LegacyImportStatus.imported);
+    expect(result.imported, 2);
+    expect(result.conflicts, 1);
+    expect((await target.findById(local.id))!.toJson(), local.toJson());
+    expect(await target.load(), hasLength(3));
+    expect(File('${dir.path}/$legacySqliteFileName').existsSync(), isTrue);
+  });
+
+  test('identical payload under distinct IDs preserves distinct metadata', () async {
+    final target = LocalClipDatabase.memory();
+    addTearDown(target.close);
+    final a = _clip(1);
+    final b = ClipItem(
+      id: 'different-id',
+      kind: a.kind,
+      title: a.title,
+      text: a.text,
+      createdAt: a.createdAt,
+      lastUsedAt: a.lastUsedAt,
+      pinned: true,
+    );
+    const budget = StorageBudget(maxItems: 100);
+    expect(target.stageLegacyClip(a, budget), LegacyStageOutcome.copied);
+    expect(target.stageLegacyClip(b, budget), LegacyStageOutcome.copied);
+    expect(target.stageLegacyClip(b, budget), LegacyStageOutcome.alreadyPresent);
+    expect((await target.findById(b.id))!.toJson(), b.toJson());
+    final precise = ClipItem(
+      id: 'precise',
+      kind: ClipKind.text,
+      title: 'Precise',
+      text: 'precise',
+      createdAt: a.createdAt.add(const Duration(microseconds: 1)),
+      lastUsedAt: a.lastUsedAt,
+    );
+    expect(target.stageLegacyClip(precise, budget), LegacyStageOutcome.unrepresentable);
+    expect(await target.findById(precise.id), isNull);
+    expect(await target.load(), hasLength(2));
+  });
 
   test(
     'a declined Keychain prompt is not repeated on the next launch',

@@ -10,9 +10,9 @@
 ///
 /// Guarantees:
 /// * Never blocks startup: the app opens the v2 store and captures at once.
-/// * Never deletes legacy files. After a complete import the file is renamed
-///   with an `.imported` suffix; `cliptown-storage-doctor legacy` reports and
-///   removes it on request.
+/// * Never deletes or renames legacy files or their sidecars. A staged copy
+///   is not migration certification; original cleanup requires independent
+///   verification and a shared lifetime lock.
 /// * Streams rows newest first and stops at the storage budget, so a 10 GB
 ///   legacy vault never has to fit in memory.
 library;
@@ -37,7 +37,8 @@ enum LegacyImportStatus {
   /// No legacy file exists.
   none,
 
-  /// Every legacy item was imported (or skipped as duplicate/over budget).
+  /// A staging pass finished; skipped rows may remain in the original.
+  /// This status never certifies migration completeness or permits cleanup.
   imported,
 
   /// The Keychain key could not be read (prompt denied, item missing).
@@ -55,6 +56,8 @@ final class LegacyImportResult {
     this.status, {
     this.imported = 0,
     this.skipped = 0,
+    this.conflicts = 0,
+    this.unrepresentable = 0,
     this.legacyPath,
     this.legacyBytes = 0,
   });
@@ -62,6 +65,8 @@ final class LegacyImportResult {
   final LegacyImportStatus status;
   final int imported;
   final int skipped;
+  final int conflicts;
+  final int unrepresentable;
   final String? legacyPath;
   final int legacyBytes;
 
@@ -69,9 +74,9 @@ final class LegacyImportResult {
   String? get userMessage => switch (status) {
     LegacyImportStatus.none => null,
     LegacyImportStatus.imported =>
-      imported == 0
-          ? null
-          : 'Imported $imported items from your old encrypted history',
+      'Copied $imported items from old encrypted history; '
+      '$skipped skipped ($conflicts conflicts, $unrepresentable not exactly '
+      'representable). The original is retained; migration is not verified.',
     LegacyImportStatus.keyUnavailable =>
       'Old encrypted history was not unlocked, so it is kept unchanged. New '
           'clips are saved normally. To import it, use Retry import in Settings.',
@@ -117,7 +122,14 @@ final class LegacyVaultImporter {
         int.tryParse(target.meta('legacy_import_attempts') ?? '') ?? 0;
     // A cancelled Keychain prompt is a choice: do not ask again on every
     // launch (item 10). Only "Retry import" in Settings (force) asks again.
-    final declined = target.meta('legacy_import_status') == 'key_unavailable';
+    final status = target.meta('legacy_import_status');
+    // Keep originals in place and do not repeat the staging pass at every
+    // startup. A deliberate retry may stage additional rows after a budget
+    // change; neither this marker nor a successful copy authorizes cleanup.
+    if (!force && status == 'staged_unverified') {
+      return const LegacyImportResult(LegacyImportStatus.none);
+    }
+    final declined = status == 'key_unavailable';
     if (!force && (declined || attempts >= maxImportAttempts)) {
       return LegacyImportResult(
         LegacyImportStatus.gaveUp,
@@ -129,6 +141,8 @@ final class LegacyVaultImporter {
 
     var imported = 0;
     var skipped = 0;
+    var conflicts = 0;
+    var unrepresentable = 0;
     for (final path in <String>[_sqlitePath, _jsonPath]) {
       if (!File(path).existsSync()) continue;
       try {
@@ -143,17 +157,13 @@ final class LegacyVaultImporter {
             legacyBytes: legacyBytes,
           );
         }
-        final counts = await _importNewestFirst(source);
+        final counts = _importNewestFirst(source);
         imported += counts.$1;
         skipped += counts.$2;
-        // Keep the file; mark it so it is not imported again.
-        File(path).renameSync('$path$importedSuffix');
-        for (final suffix in const <String>['-wal', '-shm']) {
-          final sidecar = File('$path$suffix');
-          if (sidecar.existsSync()) {
-            sidecar.renameSync('$path$importedSuffix$suffix');
-          }
-        }
+        conflicts += counts.$3;
+        unrepresentable += counts.$4;
+        // Never rename even when all selected rows were copied: the scan
+        // may have skipped rows, and has no end-to-end migration proof.
       } on Object {
         return LegacyImportResult(
           LegacyImportStatus.failed,
@@ -162,54 +172,33 @@ final class LegacyVaultImporter {
         );
       }
     }
-    target.setMeta('legacy_import_status', 'imported');
+    target.setMeta('legacy_import_status', 'staged_unverified');
     return LegacyImportResult(
       LegacyImportStatus.imported,
       imported: imported,
       skipped: skipped,
+      conflicts: conflicts,
+      unrepresentable: unrepresentable,
       legacyBytes: legacyBytes,
     );
   }
 
-  Future<(int, int)> _importNewestFirst(Iterable<ClipItem> rows) async {
-    final existingDigests = target.database
-        .select('SELECT content_sha256 FROM clips')
-        .map((row) => row['content_sha256'] as String)
-        .toSet();
-    final stats = target.stats();
-    var count = stats.items - stats.pinnedItems;
-    var bytes = stats.payloadBytes;
+  (int, int, int, int) _importNewestFirst(Iterable<ClipItem> rows) {
     var imported = 0;
     var skipped = 0;
-    final batch = <ClipItem>[];
-    Future<void> flush() async {
-      if (batch.isEmpty) return;
-      await target.applyChanges(
-        upserts: List<ClipItem>.of(batch),
-        deletedIds: const <String>{},
-        current: const <ClipItem>[],
-      );
-      batch.clear();
-    }
-
+    var conflicts = 0;
+    var unrepresentable = 0;
     for (final clip in rows) {
-      final digest = clipContentSha256(clip);
-      final overBudget =
-          !clip.pinned &&
-          (count >= budget.maxItems ||
-              bytes + clip.byteLength > budget.softMaxBytes);
-      if (overBudget || !existingDigests.add(digest)) {
+      final outcome = target.stageLegacyClip(clip, budget);
+      if (outcome == LegacyStageOutcome.copied) {
+        imported += 1;
+      } else {
         skipped += 1;
-        continue;
+        if (outcome == LegacyStageOutcome.conflict) conflicts += 1;
+        if (outcome == LegacyStageOutcome.unrepresentable) unrepresentable += 1;
       }
-      batch.add(clip);
-      if (!clip.pinned) count += 1;
-      bytes += clip.byteLength;
-      imported += 1;
-      if (batch.length >= 100) await flush();
     }
-    await flush();
-    return (imported, skipped);
+    return (imported, skipped, conflicts, unrepresentable);
   }
 
   /// Streams v1 SQLCipher rows newest first, or null when the key is missing.
@@ -229,6 +218,7 @@ final class LegacyVaultImporter {
     try {
       db.execute("PRAGMA cipher = 'sqlcipher'");
       db.execute("PRAGMA key = \"x'$keyHex'\"");
+      db.execute('BEGIN');
       db.select('SELECT count(*) FROM clips');
       (String, String)? cursor;
       while (true) {
@@ -245,14 +235,16 @@ final class LegacyVaultImporter {
               );
         if (rows.isEmpty) return;
         for (final row in rows) {
-          try {
-            final decoded = jsonDecode(row['clip_json'] as String);
-            yield ClipItem.fromJson(
-              (decoded as Map<Object?, Object?>).cast<String, Object?>(),
-            );
-          } on FormatException {
-            // Skip a single corrupt row rather than the whole import.
+          // An unreadable row must fail the staging pass, not disappear
+          // from the count of skipped or imported items.
+          final decoded = jsonDecode(row['clip_json'] as String);
+          final clip = ClipItem.fromJson(
+            (decoded as Map<Object?, Object?>).cast<String, Object?>(),
+          );
+          if (clip.id != row['clip_id']) {
+            throw const FormatException('legacy row identity mismatch');
           }
+          yield clip;
         }
         cursor = (
           rows.last['sort_timestamp'] as String,

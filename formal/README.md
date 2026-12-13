@@ -95,8 +95,9 @@ the plain SQLite store (item 9):
   range, a surprise is consumed at most once per arrival, and an arrival
   during an open panel stays armed for the next paste.
 - **retention** (`lib/history/storage/eviction_planner.dart`): one item per
-  step, never a pinned item, and below the hard limit only items backed up to
-  both D1 and Neon retire early.
+  step, never a pinned or unmatched item under any pressure threshold.
+  This models conditional previews only; matching D1 and Neon observations
+  do not certify durable retention or authorize deletion.
 
 ```sh
 quint typecheck formal/clip_history.qnt
