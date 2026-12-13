@@ -10,9 +10,9 @@
 ///
 /// Guarantees:
 /// * Never blocks startup: the app opens the v2 store and captures at once.
-/// * Never deletes legacy files. After a complete import the file is renamed
-///   with an `.imported` suffix; `cliptown-storage-doctor legacy` reports and
-///   removes it on request.
+/// * Never deletes or renames legacy files or their sidecars. A staged copy
+///   is not migration certification; original cleanup requires independent
+///   verification and a shared lifetime lock.
 /// * Streams rows newest first and stops at the storage budget, so a 10 GB
 ///   legacy vault never has to fit in memory.
 library;
@@ -37,7 +37,8 @@ enum LegacyImportStatus {
   /// No legacy file exists.
   none,
 
-  /// Every legacy item was imported (or skipped as duplicate/over budget).
+  /// A staging pass finished; skipped rows may remain in the original.
+  /// This status never certifies migration completeness or permits cleanup.
   imported,
 
   /// The Keychain key could not be read (prompt denied, item missing).
@@ -69,9 +70,8 @@ final class LegacyImportResult {
   String? get userMessage => switch (status) {
     LegacyImportStatus.none => null,
     LegacyImportStatus.imported =>
-      imported == 0
-          ? null
-          : 'Imported $imported items from your old encrypted history',
+      'Copied $imported items from old encrypted history; '
+      '$skipped skipped. The original is retained; migration is not verified.',
     LegacyImportStatus.keyUnavailable =>
       'Old encrypted history was not unlocked, so it is kept unchanged. New '
           'clips are saved normally. To import it, use Retry import in Settings.',
@@ -117,7 +117,14 @@ final class LegacyVaultImporter {
         int.tryParse(target.meta('legacy_import_attempts') ?? '') ?? 0;
     // A cancelled Keychain prompt is a choice: do not ask again on every
     // launch (item 10). Only "Retry import" in Settings (force) asks again.
-    final declined = target.meta('legacy_import_status') == 'key_unavailable';
+    final status = target.meta('legacy_import_status');
+    // Keep originals in place and do not repeat the staging pass at every
+    // startup. A deliberate retry may stage additional rows after a budget
+    // change; neither this marker nor a successful copy authorizes cleanup.
+    if (!force && status == 'staged_unverified') {
+      return const LegacyImportResult(LegacyImportStatus.none);
+    }
+    final declined = status == 'key_unavailable';
     if (!force && (declined || attempts >= maxImportAttempts)) {
       return LegacyImportResult(
         LegacyImportStatus.gaveUp,
@@ -146,14 +153,8 @@ final class LegacyVaultImporter {
         final counts = await _importNewestFirst(source);
         imported += counts.$1;
         skipped += counts.$2;
-        // Keep the file; mark it so it is not imported again.
-        File(path).renameSync('$path$importedSuffix');
-        for (final suffix in const <String>['-wal', '-shm']) {
-          final sidecar = File('$path$suffix');
-          if (sidecar.existsSync()) {
-            sidecar.renameSync('$path$importedSuffix$suffix');
-          }
-        }
+        // Never rename even when all selected rows were copied: the scan
+        // may have skipped rows, and has no end-to-end migration proof.
       } on Object {
         return LegacyImportResult(
           LegacyImportStatus.failed,
@@ -162,7 +163,7 @@ final class LegacyVaultImporter {
         );
       }
     }
-    target.setMeta('legacy_import_status', 'imported');
+    target.setMeta('legacy_import_status', 'staged_unverified');
     return LegacyImportResult(
       LegacyImportStatus.imported,
       imported: imported,
@@ -245,14 +246,12 @@ final class LegacyVaultImporter {
               );
         if (rows.isEmpty) return;
         for (final row in rows) {
-          try {
-            final decoded = jsonDecode(row['clip_json'] as String);
-            yield ClipItem.fromJson(
-              (decoded as Map<Object?, Object?>).cast<String, Object?>(),
-            );
-          } on FormatException {
-            // Skip a single corrupt row rather than the whole import.
-          }
+          // An unreadable row must fail the staging pass, not disappear
+          // from the count of skipped or imported items.
+          final decoded = jsonDecode(row['clip_json'] as String);
+          yield ClipItem.fromJson(
+            (decoded as Map<Object?, Object?>).cast<String, Object?>(),
+          );
         }
         cursor = (
           rows.last['sort_timestamp'] as String,
