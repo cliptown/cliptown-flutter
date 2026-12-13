@@ -30,6 +30,7 @@ import 'package:sqlite3/sqlite3.dart';
 import '../clip_item.dart';
 import '../clip_repository.dart';
 import 'eviction_planner.dart';
+import 'storage_lifetime_lock.dart';
 
 const int localClipSchemaVersion = 2;
 const int maxVectorDimensions = 2048;
@@ -104,6 +105,9 @@ String clipContentSha256(ClipItem clip) {
   return digest.toString();
 }
 
+/// Per-row staging result, never a certificate for original cleanup.
+enum LegacyStageOutcome { copied, alreadyPresent, conflict, overBudget, unrepresentable }
+
 base class LocalClipDatabase
     implements
         ClipRepository,
@@ -117,18 +121,26 @@ base class LocalClipDatabase
 
   final String path;
   Database? _database;
+  StorageLifetimeLock? _lifetimeLock;
+  bool _closed = false;
 
   Database get database => _open();
 
   Database _open() {
+    if (_closed) throw StateError('local history connection is closed');
     if (_database case final database?) return database;
-    if (path != ':memory:') {
-      Directory(File(path).parent.path).createSync(recursive: true);
-    }
-    final database = path == ':memory:'
-        ? sqlite3.openInMemory()
-        : sqlite3.open(path);
+    StorageLifetimeLock? lock;
+    Database? opened;
     try {
+      if (path != ':memory:') {
+        final directory = File(path).parent;
+        directory.createSync(recursive: true);
+        lock = StorageLifetimeLock.acquire(directory.path);
+      }
+      final database = path == ':memory:'
+          ? sqlite3.openInMemory()
+          : sqlite3.open(path);
+      opened = database;
       final version =
           database.select('PRAGMA user_version').single.columnAt(0) as int;
       if (version > localClipSchemaVersion) {
@@ -151,12 +163,14 @@ base class LocalClipDatabase
       database.execute('PRAGMA journal_size_limit = 67108864');
       _createSchema(database);
       database.execute('PRAGMA user_version = $localClipSchemaVersion');
+      _database = database;
+      _lifetimeLock = lock;
+      return database;
     } on Object {
-      database.close();
+      opened?.close();
+      lock?.close();
       rethrow;
     }
-    _database = database;
-    return database;
   }
 
   static void _createSchema(Database db) {
@@ -396,6 +410,57 @@ base class LocalClipDatabase
         _upsertRow(db, clip);
       }
     });
+  }
+
+  /// Stage a legacy row without overwriting any existing ID, even when
+  /// payload digests coincide. Check budget and identity in the write
+  /// transaction. Compare every serializable field after reading back.
+  LegacyStageOutcome stageLegacyClip(ClipItem clip, StorageBudget budget) {
+    clip.validate();
+    budget.validate();
+    // v2 has millisecond timestamps. Refuse lossy staging of a row rather
+    // than claiming exact equality after truncation.
+    if (clip.createdAt.microsecondsSinceEpoch % 1000 != 0 ||
+        clip.lastUsedAt.microsecondsSinceEpoch % 1000 != 0 ||
+        (clip.dataBase64 != null &&
+            base64Encode(base64Decode(clip.dataBase64!)) != clip.dataBase64)) {
+      return LegacyStageOutcome.unrepresentable;
+    }
+    final db = _open();
+    late LegacyStageOutcome outcome;
+    final canonical = jsonEncode(clip.toJson());
+    List<Row> readBack() => db.select(
+      'SELECT c.*, b.data AS blob FROM clips c '
+      'LEFT JOIN clip_blobs b USING (clip_id) WHERE c.clip_id = ?',
+      <Object?>[clip.id],
+    );
+    _transaction(db, () {
+      final existing = readBack();
+      if (existing.isNotEmpty) {
+        outcome = jsonEncode(_clipFromRow(existing.single).toJson()) == canonical
+            ? LegacyStageOutcome.alreadyPresent
+            : LegacyStageOutcome.conflict;
+        return;
+      }
+      final usage = db.select(
+        'SELECT coalesce(sum(1-pinned),0) AS unpinned, '
+        'coalesce(sum(byte_size),0) AS bytes FROM clips',
+      ).single;
+      if (!clip.pinned &&
+          ((usage['unpinned'] as int) >= budget.maxItems ||
+              (usage['bytes'] as int) + clip.byteLength > budget.softMaxBytes)) {
+        outcome = LegacyStageOutcome.overBudget;
+        return;
+      }
+      _upsertRow(db, clip);
+      final stored = readBack();
+      if (stored.length != 1 ||
+          jsonEncode(_clipFromRow(stored.single).toJson()) != canonical) {
+        throw StateError('legacy row readback mismatch');
+      }
+      outcome = LegacyStageOutcome.copied;
+    });
+    return outcome;
   }
 
   void _upsertRow(Database db, ClipItem clip) {
@@ -690,8 +755,11 @@ base class LocalClipDatabase
 
   @override
   Future<void> close() async {
+    _closed = true;
     _database?.close();
     _database = null;
+    _lifetimeLock?.close();
+    _lifetimeLock = null;
   }
 
   static ClipItem _clipFromRow(Row row) {

@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'lib/history/storage/**'
+      - 'lib/sync/durable_receipt_verifier.dart'
+      - 'test/durable_receipt_verifier_test.dart'
       - 'test/local_clip_database_test.dart'
       - 'test/legacy_vault_import_test.dart'
       - 'test/eviction_vectors_test.dart'
@@ -40,7 +42,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED"
           flutter pub get
           git diff --exit-code -- pubspec.lock
-          flutter test test/local_clip_database_test.dart test/eviction_vectors_test.dart test/legacy_vault_import_test.dart --reporter=expanded
+          flutter test test/local_clip_database_test.dart test/eviction_vectors_test.dart test/legacy_vault_import_test.dart test/durable_receipt_verifier_test.dart --reporter=expanded
           git diff --exit-code -- test/fixtures/eviction_vectors.json
   retention-model:
     runs-on: ubuntu-24.04
