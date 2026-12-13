@@ -112,11 +112,10 @@ module clip_history {
   // Invariant: pinned items are never retired.
   val retention_never_pinned: bool =
     last_retired >= 0 implies not(items.get(last_retired).pinned)
-  // Invariant: below the hard limit, only backed-up items retire early, and
+  // Invariant: at every threshold, only matching observations qualify, and
   // large items only when backed up to both D1 and Neon.
   val retention_safe_reason: bool =
-    last_retired < 0 or last_reason == "count_cap" or last_reason == "hard_limit_unsynced"
-      or backed_up(items.get(last_retired))
+    last_retired < 0 or backed_up(items.get(last_retired))
 
   val clip_history_safety: bool = and {
     feed_unique_ids, feed_unique_contents, feed_local_wins, feed_no_loss,
@@ -213,16 +212,16 @@ module clip_history {
     last_retired' = -1, last_reason' = "",
     held' = held, quick_unchanged,
   }
-  // One retirement per step, chosen by the planner's rules.
+  // Conditional preview only; no deletion authority. One candidate per step.
   action retire(k: int, reason: str): bool = all {
     val it = items.get(k)
     all {
-      it.present, not(it.pinned),
+      it.present, not(it.pinned), backed_up(it),
       or {
         reason == "count_cap" and unpinned_count(items) > MAX_ITEMS,
         reason == "soft_limit_backed_up" and used(items) > SOFT_LIMIT and backed_up(it),
-        reason == "large_backed_up" and it.large and backed_up(it),
-        reason == "hard_limit_unsynced" and used(items) > HARD_LIMIT,
+        reason == "large_backed_up" and used(items) > SOFT_LIMIT and it.large and backed_up(it),
+        reason == "hard_limit_backed_up" and used(items) > HARD_LIMIT,
       },
       items' = items.set(k, { ...it, present: false }),
       last_retired' = k,
@@ -246,7 +245,7 @@ module clip_history {
     nondet p = Bool.oneOf()
     nondet l = Bool.oneOf()
     nondet d = Bool.oneOf()
-    nondet r = Set("count_cap", "soft_limit_backed_up", "large_backed_up", "hard_limit_unsynced").oneOf()
+    nondet r = Set("count_cap", "soft_limit_backed_up", "large_backed_up", "hard_limit_backed_up").oneOf()
     any { add_item(k, p, l), back_up(k, d), retire(k, r) },
   }
 

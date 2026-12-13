@@ -1,0 +1,65 @@
+name: Storage recovery candidate
+on:
+  pull_request:
+    paths:
+      - 'lib/history/storage/**'
+      - 'lib/sync/durable_receipt_verifier.dart'
+      - 'test/durable_receipt_verifier_test.dart'
+      - 'test/local_clip_database_test.dart'
+      - 'test/legacy_vault_import_test.dart'
+      - 'test/eviction_vectors_test.dart'
+      - 'test/fixtures/eviction_vectors.json'
+      - 'formal/clip_history.qnt'
+      - '.github/workflows/storage-recovery.yml'
+permissions:
+  contents: read
+jobs:
+  flutter-storage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          path: cliptown-flutter
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: cliptown/cliptown-interfaces
+          ref: e4e957b5372dc363fe6a52559c8959f0de781efb
+          persist-credentials: false
+          path: cliptown-interfaces
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.44.2'
+          cache: false
+      - name: Execute production storage regressions
+        working-directory: cliptown-flutter
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          flutter pub get
+          git diff --exit-code -- pubspec.lock
+          flutter test test/local_clip_database_test.dart test/eviction_vectors_test.dart test/legacy_vault_import_test.dart test/durable_receipt_verifier_test.dart --reporter=expanded
+          git diff --exit-code -- test/fixtures/eviction_vectors.json
+  retention-model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.19.0'
+      - name: Typecheck and explore bounded history model
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          npx --yes --package=@informalsystems/quint@0.32.0 quint typecheck formal/clip_history.qnt
+          npx --yes --package=@informalsystems/quint@0.32.0 quint run formal/clip_history.qnt --main=clip_history --invariant=clip_history_safety --max-samples=15000 --max-steps=35 --seed=0x5eed

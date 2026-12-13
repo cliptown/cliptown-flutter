@@ -1,24 +1,11 @@
-/// Pure, deterministic local-retention planner.
-///
-/// The same rules are implemented by the `cliptown-storage-doctor` CLI
-/// (`cliptown-cli`), and both are checked against the shared vectors in
-/// `test/fixtures/eviction_vectors.json`, so the desktop app and the offline
-/// cleanup tool always retire the same items in the same order.
-///
-/// Rules, applied in order, one item at a time:
-///
-/// 1. Pinned items are never retired.
-/// 2. **Count cap.** While more than [StorageBudget.maxItems] unpinned items
-///    remain, retire the oldest unpinned item.
-/// 3. **Soft byte limit.** While the total exceeds
-///    [StorageBudget.softMaxBytes], retire the *largest* item that is at least
-///    [StorageBudget.largeItemBytes] and is backed up to **both** Cloudflare D1
-///    and Neon. Items that are not backed up to both are never retired early.
-/// 4. **Hard byte limit.** While the total exceeds [StorageBudget.maxBytes]:
-///    retire the largest item backed up to both clouds if there is one,
-///    otherwise (cloud sync could not keep up) the oldest unpinned item.
-///
-/// Ties break by older `sortAtMs`, then by `id`, so the plan is a total order.
+/// Pure, deterministic *conditional* local-retention preview.
+/// Matching D1/Neon observations are not authenticated durable commitments.
+/// No caller may execute this plan as deletion authority.
+/// Pinned and unmatched items are protected under every budget. If eligible
+/// items run out, leave the budget unmet; pressure never authorizes data loss.
+/// Count pressure selects the oldest eligible item, soft byte pressure the
+/// largest eligible large item, and hard byte pressure the largest eligible
+/// item. Ties use age and ID.
 library;
 
 import 'package:flutter/foundation.dart';
@@ -74,8 +61,7 @@ final class RetentionCandidate {
   final int sortAtMs;
   final bool pinned;
 
-  /// True only when the current content digest is confirmed by both D1 and
-  /// Neon receipts.
+  /// Matching observations for both providers; conditional eligibility only.
   final bool backedUpToBoth;
 }
 
@@ -83,7 +69,6 @@ enum RetirementReason {
   countCap,
   softLimitBackedUp,
   hardLimitBackedUp,
-  hardLimitUnsynced,
 }
 
 @immutable
@@ -107,7 +92,7 @@ final class RetentionPlan {
     required this.overBudgetWithPinnedOnly,
   });
 
-  /// In execution order. Execute one at a time.
+  /// Conditional preview order, not deletion authority.
   final List<Retirement> retirements;
   final int remainingItems;
   final int remainingBytes;
@@ -144,8 +129,8 @@ RetentionPlan planRetention(
 
   // Unpinned items, oldest first, and the backed-up subset, largest first.
   final byAge = all.where((item) => !item.pinned).toList()..sort(_olderFirst);
-  final backedUpBySize = byAge.where((item) => item.backedUpToBoth).toList()
-    ..sort(_largerFirst);
+  final eligibleByAge = byAge.where((item) => item.backedUpToBoth).toList();
+  final backedUpBySize = eligibleByAge.toList()..sort(_largerFirst);
   final retired = <String>{};
   final retirements = <Retirement>[];
   var unpinnedCount = byAge.length;
@@ -160,10 +145,11 @@ RetentionPlan planRetention(
   }
 
   RetentionCandidate? nextOldest() {
-    while (ageCursor < byAge.length && retired.contains(byAge[ageCursor].id)) {
+    while (ageCursor < eligibleByAge.length &&
+        retired.contains(eligibleByAge[ageCursor].id)) {
       ageCursor += 1;
     }
-    return ageCursor < byAge.length ? byAge[ageCursor] : null;
+    return ageCursor < eligibleByAge.length ? eligibleByAge[ageCursor] : null;
   }
 
   RetentionCandidate? nextLargestBackedUp({int minimumBytes = 0}) {
@@ -178,7 +164,9 @@ RetentionPlan planRetention(
   }
 
   while (unpinnedCount > budget.maxItems) {
-    retire(nextOldest()!, RetirementReason.countCap);
+    final item = nextOldest();
+    if (item == null) break;
+    retire(item, RetirementReason.countCap);
   }
 
   while (totalBytes > budget.softMaxBytes) {
@@ -193,15 +181,13 @@ RetentionPlan planRetention(
       retire(backedUp, RetirementReason.hardLimitBackedUp);
       continue;
     }
-    final oldest = nextOldest();
-    if (oldest == null) break;
-    retire(oldest, RetirementReason.hardLimitUnsynced);
+    break;
   }
 
   return RetentionPlan(
     retirements: List<Retirement>.unmodifiable(retirements),
     remainingItems: all.length - retirements.length,
     remainingBytes: totalBytes,
-    overBudgetWithPinnedOnly: totalBytes > budget.maxBytes,
+    overBudgetWithPinnedOnly: totalBytes > budget.maxBytes && unpinnedCount == 0,
   );
 }
