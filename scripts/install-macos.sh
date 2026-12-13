@@ -157,8 +157,15 @@ download_release() {
 build_from_source() {
   have git || die "git is required (xcode-select --install)"
   have flutter || die "Flutter is required for --from-source: https://docs.flutter.dev/get-started/install/macos"
-  have xcodebuild || die "Xcode is required for --from-source"
-  have pod || die "CocoaPods is required for --from-source (brew install cocoapods)"
+  have xcodebuild || die "Full Xcode is required: https://developer.apple.com/xcode/"
+  if ! xcodebuild -version >/dev/null 2>&1; then
+    die "Full Xcode is missing or not selected. Install Xcode, then run: sudo xcode-select --switch /Applications/Xcode.app/Contents/Developer; sudo xcodebuild -runFirstLaunch"
+  fi
+  xcodebuild -checkFirstLaunchStatus >/dev/null 2>&1 ||
+    die "Xcode setup is incomplete. Run: sudo xcodebuild -runFirstLaunch; sudo xcodebuild -license accept"
+  if ! have pod; then
+    warn "CocoaPods is not installed; Flutter may require it depending on native plugin dependencies (brew install cocoapods)."
+  fi
 
   local src="$work/src" interfaces_ref
   mkdir -p "$src"

@@ -1,0 +1,76 @@
+name: macOS installer qualification
+on:
+  pull_request:
+    paths:
+      - 'scripts/**'
+      - '.github/workflows/macos-installer-qualification.yml'
+  push:
+    branches: [fix/macos-installer-current-main-20261213]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Syntax and mocked Xcode failure paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -n scripts/install-macos.sh
+          bash -n scripts/build-macos-adhoc.sh
+          bash scripts/install-macos.sh --help
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          printf '#!/bin/bash\nexit 0\n' > "$tmp/flutter"
+          printf '#!/bin/bash\nexit 1\n' > "$tmp/xcodebuild"
+          chmod +x "$tmp/"*
+          if PATH="$tmp:$PATH" bash scripts/install-macos.sh --from-source > "$tmp/log" 2>&1; then
+            echo 'Expected missing full Xcode to fail'; exit 1
+          fi
+          grep -F 'Full Xcode is missing or not selected' "$tmp/log"
+          printf '#!/bin/bash\n[[ "$1" == "-version" ]]\n' > "$tmp/xcodebuild"
+          if PATH="$tmp:$PATH" bash scripts/install-macos.sh --from-source > "$tmp/log" 2>&1; then
+            echo 'Expected incomplete Xcode setup to fail'; exit 1
+          fi
+          grep -F 'Xcode setup is incomplete' "$tmp/log"
+  release-candidate:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          path: cliptown-flutter
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          repository: cliptown/cliptown-interfaces
+          ref: e4e957b5372dc363fe6a52559c8959f0de781efb
+          path: cliptown-interfaces
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.44.2'
+          cache: true
+      - name: Build and package verified release candidate
+        working-directory: cliptown-flutter
+        shell: bash
+        run: |
+          set -euo pipefail
+          flutter pub get
+          app="$(bash scripts/build-macos-adhoc.sh)"
+          codesign --verify --deep --strict "$app"
+          mkdir -p dist
+          ditto -c -k --keepParent "$app" dist/ClipTown-macos.zip
+          (cd dist && shasum -a 256 ClipTown-macos.zip > ClipTown-macos.zip.sha256)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cliptown-macos-release-candidate
+          path: cliptown-flutter/dist/
+          if-no-files-found: error
