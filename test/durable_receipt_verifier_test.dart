@@ -22,11 +22,22 @@ void main() {
         '["cliptown.durable-archive-claim.v1","test-key",'
         '"test-epoch","${'a' * 64}","test-clip",9,"${'b' * 64}",42,'
         '"test-archive",1000]';
-    expect(utf8.decode(canonicalDurableClaim(claim)), expected);
+    expect(utf8.decode(canonicalDurableClaim(claim)!), expected);
     expect(
       canonicalDurableClaim(Map.fromEntries(claim.entries.toList().reversed)),
       canonicalDurableClaim(claim),
     );
+  });
+
+  test('canonicalization rejects malformed claims', () {
+    for (final field in claim.keys) {
+      final missing = Map<String, Object?>.of(claim)..remove(field);
+      expect(canonicalDurableClaim(missing), isNull, reason: field);
+    }
+    expect(canonicalDurableClaim({...claim, 'extra': true}), isNull);
+    expect(canonicalDurableClaim({...claim, 'seq': 0}), isNull);
+    expect(canonicalDurableClaim({...claim, 'bytes': 42.0}), isNull);
+    expect(canonicalDurableClaim({...claim, 'owner': 'A' * 64}), isNull);
   });
 
   test(
@@ -37,7 +48,7 @@ void main() {
       final publicKey = await pair.extractPublicKey();
       final other = await (await algorithm.newKeyPair()).extractPublicKey();
       final signed = await algorithm.sign(
-        canonicalDurableClaim(claim),
+        canonicalDurableClaim(claim)!,
         keyPair: pair,
       );
 
@@ -65,7 +76,7 @@ void main() {
             ? value + 1
             : entry.key == 'owner' || entry.key == 'digest'
             ? 'c' * 64
-            : '${value}-changed';
+            : '$value-changed';
         expect(
           await check(candidate: {...claim, entry.key: changed}),
           isFalse,
