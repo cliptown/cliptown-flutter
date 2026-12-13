@@ -18,7 +18,8 @@ void main() {
   };
 
   test('canonical bytes match the Node reference order', () {
-    final expected = '["cliptown.durable-archive-claim.v1","test-key",'
+    final expected =
+        '["cliptown.durable-archive-claim.v1","test-key",'
         '"test-epoch","${'a' * 64}","test-clip",9,"${'b' * 64}",42,'
         '"test-archive",1000]';
     expect(utf8.decode(canonicalDurableClaim(claim)), expected);
@@ -33,7 +34,10 @@ void main() {
     final pair = await algorithm.newKeyPair();
     final publicKey = await pair.extractPublicKey();
     final other = await (await algorithm.newKeyPair()).extractPublicKey();
-    final signed = await algorithm.sign(canonicalDurableClaim(claim), keyPair: pair);
+    final signed = await algorithm.sign(
+      canonicalDurableClaim(claim),
+      keyPair: pair,
+    );
 
     Future<bool> check({
       Map<String, Object?>? candidate,
@@ -58,8 +62,8 @@ void main() {
       final changed = value is int
           ? value + 1
           : entry.key == 'owner' || entry.key == 'digest'
-              ? 'c' * 64
-              : '${value}-changed';
+          ? 'c' * 64
+          : '${value}-changed';
       expect(
         await check(candidate: {...claim, entry.key: changed}),
         isFalse,
