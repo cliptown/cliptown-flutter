@@ -1503,7 +1503,6 @@ class _ClipCard extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onSelect,
-        onDoubleTap: onExpand,
         child: Padding(
           padding: const EdgeInsets.all(12),
           child: LayoutBuilder(
@@ -1584,6 +1583,13 @@ class _ClipCard extends StatelessWidget {
                     ],
                   ),
                 ],
+              );
+              // Keep double-click recognition away from the nested action
+              // buttons so queue/copy/pin taps commit without a gesture delay.
+              final selectableDetails = GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onDoubleTap: onExpand,
+                child: details,
               );
               final actions = <Widget>[
                 IconButton(
@@ -1679,7 +1685,7 @@ class _ClipCard extends StatelessWidget {
                       children: <Widget>[
                         _ClipPreview(clip: clip),
                         const SizedBox(width: 12),
-                        Expanded(child: details),
+                        Expanded(child: selectableDetails),
                       ],
                     ),
                     const SizedBox(height: 4),
@@ -1695,7 +1701,7 @@ class _ClipCard extends StatelessWidget {
                 children: <Widget>[
                   _ClipPreview(clip: clip),
                   const SizedBox(width: 12),
-                  Expanded(child: details),
+                  Expanded(child: selectableDetails),
                   ...actions,
                 ],
               );
