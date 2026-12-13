@@ -44,8 +44,27 @@ class ClipStore extends ChangeNotifier {
   List<ClipItem> _searchExtras = const <ClipItem>[];
   int _searchGeneration = 0;
 
-  /// Storage budget for local retention (items 1 and 8).
-  StorageBudget get storageBudget => StorageBudget(maxItems: _policy.maxHistoryItems);
+  int _maxStorageBytes = StorageBudget.defaultMaxBytes;
+
+  /// Storage budget for local retention (items 1 and 8): the unpinned item
+  /// limit and the local disk limit (~2 GB by default).
+  StorageBudget get storageBudget => StorageBudget(
+    maxItems: _policy.maxHistoryItems,
+    maxBytes: _maxStorageBytes,
+  );
+
+  int get maxStorageBytes => _maxStorageBytes;
+
+  /// Sets the local disk limit and retires items (one at a time) if needed.
+  Future<void> setMaxStorageBytes(int bytes) async {
+    if (bytes < 64 << 20) {
+      throw const ClipInputException('Local storage must be at least 64 MB');
+    }
+    if (bytes == _maxStorageBytes) return;
+    _maxStorageBytes = bytes;
+    await enforceStorageBudget();
+  }
+
   final List<String> _queuedIds = <String>[];
   late final SemanticSearchController _semanticSearch =
       SemanticSearchController(
@@ -364,7 +383,8 @@ class ClipStore extends ChangeNotifier {
       touched.validate();
       final removedIds = duplicates.skip(1).map((clip) => clip.id).toSet();
       if (removedIds.isEmpty &&
-          now.difference(existing.lastUsedAt).abs() < const Duration(seconds: 1)) {
+          now.difference(existing.lastUsedAt).abs() <
+              const Duration(seconds: 1)) {
         // The watcher echoed our own write; nothing changed.
         return CaptureResult.accepted(existing, refreshedExisting: true);
       }
@@ -690,7 +710,9 @@ class ClipStore extends ChangeNotifier {
       await repository.save(List<ClipItem>.of(_clips));
       return;
     }
-    final previous = <String, ClipItem>{for (final clip in before) clip.id: clip};
+    final previous = <String, ClipItem>{
+      for (final clip in before) clip.id: clip,
+    };
     final upserts = <ClipItem>[];
     for (final clip in _clips) {
       if (!identical(previous.remove(clip.id), clip)) upserts.add(clip);

@@ -42,7 +42,10 @@ void main() {
 
     test('round-trips text and binary clips, newest first', () async {
       await db.applyChanges(
-        upserts: <ClipItem>[textClip('a', 'alpha', at: 1), imageClip('b', 64, at: 2)],
+        upserts: <ClipItem>[
+          textClip('a', 'alpha', at: 1),
+          imageClip('b', 64, at: 2),
+        ],
         deletedIds: const <String>{},
         current: const <ClipItem>[],
       );
@@ -53,9 +56,14 @@ void main() {
     });
 
     test('incremental changes touch only the named rows', () async {
-      await db.save(<ClipItem>[textClip('a', 'alpha'), textClip('b', 'beta', at: 1)]);
+      await db.save(<ClipItem>[
+        textClip('a', 'alpha'),
+        textClip('b', 'beta', at: 1),
+      ]);
       await db.applyChanges(
-        upserts: <ClipItem>[textClip('a', 'alpha', at: 5).copyWith(pinned: true)],
+        upserts: <ClipItem>[
+          textClip('a', 'alpha', at: 5).copyWith(pinned: true),
+        ],
         deletedIds: const <String>{'b'},
         current: const <ClipItem>[],
       );
@@ -66,7 +74,8 @@ void main() {
 
     test('full-text search covers items outside the loaded window', () async {
       await db.save(<ClipItem>[
-        for (var i = 0; i < 50; i++) textClip('c$i', 'filler text number $i', at: i),
+        for (var i = 0; i < 50; i++)
+          textClip('c$i', 'filler text number $i', at: i),
         textClip('needle', 'the quick brown giraffe', at: -100),
       ]);
       final window = await db.loadWindow(maxItems: 10, maxBytes: 1 << 30);
@@ -83,23 +92,36 @@ void main() {
       expect((await db.fullTextSearch('replacement')).single.id, 'a');
     });
 
-    test('window respects the byte budget but always includes pinned', () async {
-      await db.save(<ClipItem>[
-        imageClip('big1', 1000, at: 3),
-        imageClip('big2', 1000, at: 2),
-        textClip('pin', 'pinned', at: 0, pinned: true),
-      ]);
-      final window = await db.loadWindow(maxItems: 10, maxBytes: 1500);
-      expect(window.map((clip) => clip.id), <String>['pin', 'big1']);
-    });
+    test(
+      'window respects the byte budget but always includes pinned',
+      () async {
+        await db.save(<ClipItem>[
+          imageClip('big1', 1000, at: 3),
+          imageClip('big2', 1000, at: 2),
+          textClip('pin', 'pinned', at: 0, pinned: true),
+        ]);
+        final window = await db.loadWindow(maxItems: 10, maxBytes: 1500);
+        expect(window.map((clip) => clip.id), <String>['pin', 'big1']);
+      },
+    );
 
     test('vectors accept 1..2048 dimensions and are dropped on edit', () async {
       await db.save(<ClipItem>[textClip('a', 'alpha')]);
       final vector = Float32List(2048)..[0] = 1;
-      db.putVector(clipId: 'a', space: 'test/m/2048', vector: vector, sourceSha256: 'x');
+      db.putVector(
+        clipId: 'a',
+        space: 'test/m/2048',
+        vector: vector,
+        sourceSha256: 'x',
+      );
       expect(db.vectorsInSpace('test/m/2048').single.$2.length, 2048);
       expect(
-        () => db.putVector(clipId: 'a', space: 's', vector: Float32List(2049), sourceSha256: 'x'),
+        () => db.putVector(
+          clipId: 'a',
+          space: 's',
+          vector: Float32List(2049),
+          sourceSha256: 'x',
+        ),
         throwsRangeError,
       );
       await db.save(<ClipItem>[textClip('a', 'changed')]);
@@ -130,10 +152,19 @@ void main() {
       ]);
       final large = (await db.findById('new-large'))!;
       for (final target in CloudTarget.values) {
-        db.recordCloudReceipt(large.id, target, clipContentSha256(large), DateTime.utc(2026));
+        db.recordCloudReceipt(
+          large.id,
+          target,
+          clipContentSha256(large),
+          DateTime.utc(2026),
+        );
       }
       final retired = await db.enforceBudget(
-        const StorageBudget(maxItems: 100, maxBytes: 4 << 20, softMaxBytes: 4 << 20),
+        const StorageBudget(
+          maxItems: 100,
+          maxBytes: 4 << 20,
+          softMaxBytes: 4 << 20,
+        ),
       );
       expect(retired.map((r) => r.id), <String>['new-large']);
       expect(retired.single.reason, RetirementReason.softLimitBackedUp);
@@ -156,48 +187,79 @@ void main() {
     const mb = 1 << 20;
 
     test('pinned items are never retired', () {
-      final plan = planRetention(
-        const <RetentionCandidate>[
-          RetentionCandidate(id: 'p', bytes: 50 * mb, sortAtMs: 0, pinned: true, backedUpToBoth: true),
-        ],
-        const StorageBudget(maxItems: 1, maxBytes: 10 * mb),
-      );
+      final plan = planRetention(const <RetentionCandidate>[
+        RetentionCandidate(
+          id: 'p',
+          bytes: 50 * mb,
+          sortAtMs: 0,
+          pinned: true,
+          backedUpToBoth: true,
+        ),
+      ], const StorageBudget(maxItems: 1, maxBytes: 10 * mb));
       expect(plan.isEmpty, isTrue);
       expect(plan.overBudgetWithPinnedOnly, isTrue);
     });
 
     test('count cap retires oldest first, one at a time', () {
-      final plan = planRetention(
-        <RetentionCandidate>[
-          for (var i = 0; i < 5; i++)
-            RetentionCandidate(id: 'i$i', bytes: 1, sortAtMs: i, pinned: false, backedUpToBoth: false),
-        ],
-        const StorageBudget(maxItems: 3, maxBytes: 10 * mb),
-      );
+      final plan = planRetention(<RetentionCandidate>[
+        for (var i = 0; i < 5; i++)
+          RetentionCandidate(
+            id: 'i$i',
+            bytes: 1,
+            sortAtMs: i,
+            pinned: false,
+            backedUpToBoth: false,
+          ),
+      ], const StorageBudget(maxItems: 3, maxBytes: 10 * mb));
       expect(plan.retirements.map((r) => r.id), <String>['i0', 'i1']);
     });
 
     test('soft limit never retires items missing a backup', () {
       final plan = planRetention(
         const <RetentionCandidate>[
-          RetentionCandidate(id: 'unsynced', bytes: 9 * mb, sortAtMs: 0, pinned: false, backedUpToBoth: false),
+          RetentionCandidate(
+            id: 'unsynced',
+            bytes: 9 * mb,
+            sortAtMs: 0,
+            pinned: false,
+            backedUpToBoth: false,
+          ),
         ],
-        const StorageBudget(maxItems: 10, maxBytes: 10 * mb, softMaxBytes: 1 * mb),
+        const StorageBudget(
+          maxItems: 10,
+          maxBytes: 10 * mb,
+          softMaxBytes: 1 * mb,
+        ),
       );
       expect(plan.isEmpty, isTrue);
     });
 
-    test('hard limit falls back to oldest unsynced when nothing is backed up', () {
-      final plan = planRetention(
-        const <RetentionCandidate>[
-          RetentionCandidate(id: 'old', bytes: 6 * mb, sortAtMs: 0, pinned: false, backedUpToBoth: false),
-          RetentionCandidate(id: 'new', bytes: 6 * mb, sortAtMs: 9, pinned: false, backedUpToBoth: false),
-        ],
-        const StorageBudget(maxItems: 10, maxBytes: 10 * mb),
-      );
-      expect(plan.retirements.single.id, 'old');
-      expect(plan.retirements.single.reason, RetirementReason.hardLimitUnsynced);
-    });
+    test(
+      'hard limit falls back to oldest unsynced when nothing is backed up',
+      () {
+        final plan = planRetention(const <RetentionCandidate>[
+          RetentionCandidate(
+            id: 'old',
+            bytes: 6 * mb,
+            sortAtMs: 0,
+            pinned: false,
+            backedUpToBoth: false,
+          ),
+          RetentionCandidate(
+            id: 'new',
+            bytes: 6 * mb,
+            sortAtMs: 9,
+            pinned: false,
+            backedUpToBoth: false,
+          ),
+        ], const StorageBudget(maxItems: 10, maxBytes: 10 * mb));
+        expect(plan.retirements.single.id, 'old');
+        expect(
+          plan.retirements.single.reason,
+          RetirementReason.hardLimitUnsynced,
+        );
+      },
+    );
 
     test('randomised invariants', () {
       final random = Random(42);
@@ -238,8 +300,13 @@ void main() {
         }
         // Minimality: no unsynced item is retired by size while a backed-up
         // unpinned item survives.
-        if (plan.retirements.any((r) => r.reason == RetirementReason.hardLimitUnsynced)) {
-          expect(survivors.any((item) => !item.pinned && item.backedUpToBoth), isFalse);
+        if (plan.retirements.any(
+          (r) => r.reason == RetirementReason.hardLimitUnsynced,
+        )) {
+          expect(
+            survivors.any((item) => !item.pinned && item.backedUpToBoth),
+            isFalse,
+          );
         }
         // Determinism.
         expect(

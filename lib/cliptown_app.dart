@@ -18,6 +18,8 @@ import 'history/clipboard_snapshot.dart';
 import 'history/new_clip_dialog.dart';
 import 'history/text_transform.dart';
 import 'proximity/nearby_share_page.dart';
+import 'settings/settings_page.dart';
+import 'settings/settings_services.dart';
 import 'src/clip_store.dart';
 import 'state/app_state_machine.dart';
 import 'ui/tooltip_accelerator.dart';
@@ -34,7 +36,11 @@ class ClipTownApp extends StatefulWidget {
     this.desktopShell,
     this.desktopBackgroundEnabled = false,
     this.desktopHotKeyEnabled = false,
+    this.settingsServices,
   });
+
+  /// Settings storage and hooks; defaults to in-memory settings.
+  final SettingsServices? settingsServices;
 
   final ClipStore? store;
   final AppStateMachine? stateMachine;
@@ -55,6 +61,8 @@ class ClipTownApp extends StatefulWidget {
 class _ClipTownAppState extends State<ClipTownApp> with WidgetsBindingObserver {
   late final ClipStore store = widget.store ?? ClipStore();
   late final bool ownsStore = widget.store == null;
+  late final SettingsServices settingsServices =
+      widget.settingsServices ?? SettingsServices();
   late final AppStateMachine stateMachine =
       widget.stateMachine ??
       widget.clipboardController?.stateMachine ??
@@ -173,6 +181,7 @@ class _ClipTownAppState extends State<ClipTownApp> with WidgetsBindingObserver {
         desktopShell: widget.desktopShell ?? widget.desktopLifecycleHost,
         desktopBackgroundEnabled: widget.desktopBackgroundEnabled,
         desktopHotKeyEnabled: widget.desktopHotKeyEnabled,
+        settingsServices: settingsServices,
       ),
     );
   }
@@ -209,7 +218,10 @@ class ClipTownHome extends StatefulWidget {
     this.desktopShell,
     this.desktopBackgroundEnabled = false,
     this.desktopHotKeyEnabled = false,
+    this.settingsServices,
   });
+
+  final SettingsServices? settingsServices;
 
   final ClipStore store;
   final AppStateMachine stateMachine;
@@ -261,7 +273,16 @@ class _ClipTownHomeState extends State<ClipTownHome> {
     _syncTrayMenu();
     store.addListener(_onStoreStatus);
     WidgetsBinding.instance.addPostFrameCallback((_) => _onStoreStatus());
+    // macOS application menu "Settings…" (⌘,), see AppMenuChannel in
+    // macos/Runner/MainFlutterWindow.swift.
+    _appMenuChannel.setMethodCallHandler((call) async {
+      if (call.method == 'openSettings') await _openSettings();
+    });
   }
+
+  static const MethodChannel _appMenuChannel = MethodChannel(
+    'cliptown/app_menu',
+  );
 
   @override
   void didUpdateWidget(ClipTownHome oldWidget) {
@@ -285,6 +306,7 @@ class _ClipTownHomeState extends State<ClipTownHome> {
 
   @override
   void dispose() {
+    _appMenuChannel.setMethodCallHandler(null);
     desktopShell?.summonCount.removeListener(_onSummoned);
     store.removeListener(_onStoreStatus);
     store.removeListener(_syncTrayMenu);
@@ -333,6 +355,7 @@ class _ClipTownHomeState extends State<ClipTownHome> {
             !stateMachine.state.captureRequested,
           ),
         ),
+        onOpenSettings: () => unawaited(_openSettings()),
       ),
     );
   }
@@ -503,6 +526,14 @@ class _ClipTownHomeState extends State<ClipTownHome> {
       _KeyBinding(const SingleActivator(LogicalKeyboardKey.escape), _onEscape),
       _KeyBinding(dismissActivator, () => unawaited(desktopShell?.dismiss())),
       _KeyBinding(
+        SingleActivator(
+          LogicalKeyboardKey.comma,
+          meta: _isApple,
+          control: !_isApple,
+        ),
+        () => unawaited(_openSettings()),
+      ),
+      _KeyBinding(
         const SingleActivator(LogicalKeyboardKey.keyP, alt: true),
         () {
           final clip = _selectedClip;
@@ -643,18 +674,50 @@ class _ClipTownHomeState extends State<ClipTownHome> {
             ),
         ],
       ),
-      floatingActionButton: ListenableBuilder(
-        listenable: stateMachine,
-        builder: (context, _) => FloatingActionButton.extended(
-          key: const Key('add-manual-clip'),
-          tooltip:
-              'Type or paste a clip by hand. It is stored only in your '
-              'encrypted local history.',
-          onPressed: stateMachine.state.permitsLocalWork
-              ? _addManualClip
-              : null,
-          icon: const Icon(Icons.add),
-          label: const Text('New clip'),
+      // Item 12: Settings bottom-left, opposite "New clip" bottom-right.
+      floatingActionButtonLocation: FloatingActionButtonLocation.centerFloat,
+      floatingActionButton: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: LayoutBuilder(
+          builder: (context, constraints) => Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: <Widget>[
+              // On a phone-width window Settings drops its label so both
+              // buttons fit side by side.
+              if (constraints.maxWidth < 420)
+                FloatingActionButton(
+                  key: const Key('open-settings'),
+                  heroTag: 'open-settings',
+                  tooltip: 'Settings',
+                  onPressed: () => unawaited(_openSettings()),
+                  child: const Icon(Icons.settings_outlined),
+                )
+              else
+                FloatingActionButton.extended(
+                  key: const Key('open-settings'),
+                  heroTag: 'open-settings',
+                  tooltip: 'Settings (${_isApple ? '⌘' : 'Ctrl+'},)',
+                  onPressed: () => unawaited(_openSettings()),
+                  icon: const Icon(Icons.settings_outlined),
+                  label: const Text('Settings'),
+                ),
+              ListenableBuilder(
+                listenable: stateMachine,
+                builder: (context, _) => FloatingActionButton.extended(
+                  key: const Key('add-manual-clip'),
+                  heroTag: 'add-manual-clip',
+                  tooltip:
+                      'Type or paste a clip by hand. It is stored only in your '
+                      'local history on this device.',
+                  onPressed: stateMachine.state.permitsLocalWork
+                      ? _addManualClip
+                      : null,
+                  icon: const Icon(Icons.add),
+                  label: const Text('New clip'),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
       body: SafeArea(
@@ -1279,6 +1342,31 @@ class _ClipTownHomeState extends State<ClipTownHome> {
     );
     if (collection != null) {
       await _runLocal(() => store.setCollection(clip.id, collection));
+    }
+  }
+
+  bool _settingsOpen = false;
+
+  /// Opens Settings (item 12) from the button, the app menu or the tray.
+  Future<void> _openSettings() async {
+    if (_settingsOpen || !mounted) return;
+    _settingsOpen = true;
+    final services = widget.settingsServices ?? SettingsServices();
+    try {
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute<void>(
+          builder: (_) => SettingsPage(
+            settings: services.settings,
+            store: store,
+            captureOn: stateMachine.state.captureRequested,
+            onCaptureChanged: clipboardController.setCaptureEnabled,
+            storageStats: services.storageStats,
+            onRetryLegacyImport: services.retryLegacyImport,
+          ),
+        ),
+      );
+    } finally {
+      _settingsOpen = false;
     }
   }
 

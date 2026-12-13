@@ -12,6 +12,8 @@ import '../clip_item.dart';
 import '../clip_repository.dart';
 import '../local_embedding.dart';
 import 'minilm_embedder.dart';
+import '../embeddings/provider_embedding_index.dart';
+import '../embeddings/score_fusion.dart';
 import '../storage/eviction_planner.dart';
 import '../storage/local_clip_database.dart';
 
@@ -362,8 +364,33 @@ final class MiniLmSemanticClipRepository
     return matches.take(limit).toList(growable: false);
   }
 
+  /// Optional bring-your-own-key provider index (item 2). When set, its
+  /// calibrated hits are fused with on-device MiniLM hits by rank (RRF), so
+  /// neither model's raw score scale is compared with the other's.
+  ProviderEmbeddingIndex? providerIndex;
+
   @override
   Future<List<String>> semanticSearchIds(String query, {int limit = 20}) async {
+    final local = await _localSemanticIds(query, limit: limit);
+    final remote = providerIndex;
+    if (remote == null) return local;
+    List<String> provider;
+    try {
+      provider = (await remote.search(
+        query,
+        limit: limit,
+      )).map((hit) => hit.id).toList(growable: false);
+    } on Object {
+      return local;
+    }
+    return reciprocalRankFusion(<List<String>>[
+      provider,
+      local,
+    ], limit: limit).map((hit) => hit.id).toList(growable: false);
+  }
+
+  Future<List<String>> _localSemanticIds(String query, {int limit = 20}) async {
+    if (!_indexAvailable) return const <String>[];
     final matches = await vectorSearch(query, limit: limit);
     // Conservative threshold; tune with evaluation fixtures, not token hashes.
     return matches

@@ -70,7 +70,8 @@ Future<NewClipRequest?> showNewClipDialog(BuildContext context) {
                 onChanged: (value) => text = value,
                 decoration: const InputDecoration(
                   labelText: 'Text',
-                  helperText: 'Stored only in your local history on this device.',
+                  helperText:
+                      'Stored only in your local history on this device.',
                 ),
               ),
               const SizedBox(height: 16),

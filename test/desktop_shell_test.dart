@@ -210,39 +210,43 @@ void main() {
       );
     });
 
-    test('menu exposes open/hide/quit, recent clips and capture toggle', () {
-      final menu = buildTrayMenu(
-        DesktopTrayMenuModel.fromClips(
-          <ClipItem>[_clip('one', 'first'), _clip('two', 'second')],
-          captureOn: true,
-          captureAvailable: true,
-        ),
-        isMacOS: true,
-      );
-      final items = menu.items!;
-      final keys = items.map((item) => item.key).whereType<String>().toList();
-      expect(keys, <String>[
-        openClipTownMenuKey,
-        hideClipTownMenuKey,
-        quitClipTownMenuKey,
-        '${recentClipMenuKeyPrefix}one',
-        '${recentClipMenuKeyPrefix}two',
-        toggleCaptureMenuKey,
-      ]);
-      // macOS: plain titles; the runner attaches native key equivalents by
-      // matching exactly these three titles in this order.
-      expect(items.take(3).map((item) => item.label), <String>[
-        openClipTownMenuTitle,
-        hideClipTownMenuTitle,
-        quitClipTownMenuTitle,
-      ]);
-      expect(
-        items.firstWhere((item) => item.key == toggleCaptureMenuKey).label,
-        'Pause capture',
-      );
-      expect(recentClipIdForMenuKey('${recentClipMenuKeyPrefix}two'), 'two');
-      expect(recentClipIdForMenuKey(quitClipTownMenuKey), isNull);
-    });
+    test(
+      'menu exposes open/hide/quit, recent clips, capture toggle and settings',
+      () {
+        final menu = buildTrayMenu(
+          DesktopTrayMenuModel.fromClips(
+            <ClipItem>[_clip('one', 'first'), _clip('two', 'second')],
+            captureOn: true,
+            captureAvailable: true,
+          ),
+          isMacOS: true,
+        );
+        final items = menu.items!;
+        final keys = items.map((item) => item.key).whereType<String>().toList();
+        expect(keys, <String>[
+          openClipTownMenuKey,
+          hideClipTownMenuKey,
+          quitClipTownMenuKey,
+          '${recentClipMenuKeyPrefix}one',
+          '${recentClipMenuKeyPrefix}two',
+          toggleCaptureMenuKey,
+          openSettingsMenuKey,
+        ]);
+        // macOS: plain titles; the runner attaches native key equivalents by
+        // matching exactly these three titles in this order.
+        expect(items.take(3).map((item) => item.label), <String>[
+          openClipTownMenuTitle,
+          hideClipTownMenuTitle,
+          quitClipTownMenuTitle,
+        ]);
+        expect(
+          items.firstWhere((item) => item.key == toggleCaptureMenuKey).label,
+          'Pause capture',
+        );
+        expect(recentClipIdForMenuKey('${recentClipMenuKeyPrefix}two'), 'two');
+        expect(recentClipIdForMenuKey(quitClipTownMenuKey), isNull);
+      },
+    );
 
     test('capture toggle is disabled when the vault cannot capture', () {
       final menu = buildTrayMenu(const DesktopTrayMenuModel(), isMacOS: false);

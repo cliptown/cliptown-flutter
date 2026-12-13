@@ -79,7 +79,12 @@ final class RetentionCandidate {
   final bool backedUpToBoth;
 }
 
-enum RetirementReason { countCap, softLimitBackedUp, hardLimitBackedUp, hardLimitUnsynced }
+enum RetirementReason {
+  countCap,
+  softLimitBackedUp,
+  hardLimitBackedUp,
+  hardLimitUnsynced,
+}
 
 @immutable
 final class Retirement {
@@ -139,8 +144,8 @@ RetentionPlan planRetention(
 
   // Unpinned items, oldest first, and the backed-up subset, largest first.
   final byAge = all.where((item) => !item.pinned).toList()..sort(_olderFirst);
-  final backedUpBySize =
-      byAge.where((item) => item.backedUpToBoth).toList()..sort(_largerFirst);
+  final backedUpBySize = byAge.where((item) => item.backedUpToBoth).toList()
+    ..sort(_largerFirst);
   final retired = <String>{};
   final retirements = <Retirement>[];
   var unpinnedCount = byAge.length;

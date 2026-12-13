@@ -51,7 +51,10 @@ final class MemoryGuard {
       ..clear()
       ..clearLiveImages();
     if (rss >= hardLimitBytes || _windowBytes > 16 << 20) {
-      _windowBytes = (_windowBytes ~/ 2).clamp(16 << 20, ClipStore.maxWindowBytes);
+      _windowBytes = (_windowBytes ~/ 2).clamp(
+        16 << 20,
+        ClipStore.maxWindowBytes,
+      );
       await store.trimWindow(maxBytes: _windowBytes);
     }
   }

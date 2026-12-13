@@ -69,7 +69,9 @@ final class LegacyImportResult {
   String? get userMessage => switch (status) {
     LegacyImportStatus.none => null,
     LegacyImportStatus.imported =>
-      imported == 0 ? null : 'Imported $imported items from your old encrypted history',
+      imported == 0
+          ? null
+          : 'Imported $imported items from your old encrypted history',
     LegacyImportStatus.keyUnavailable =>
       'Old encrypted history could not be unlocked yet; it is kept unchanged. '
           'New clips are saved normally.',
@@ -95,17 +97,24 @@ final class LegacyVaultImporter {
   final VaultSecretStore secretStore;
   final StorageBudget budget;
 
-  String get _sqlitePath => '$directory${Platform.pathSeparator}$legacySqliteFileName';
-  String get _jsonPath => '$directory${Platform.pathSeparator}$legacyJsonFileName';
+  String get _sqlitePath =>
+      '$directory${Platform.pathSeparator}$legacySqliteFileName';
+  String get _jsonPath =>
+      '$directory${Platform.pathSeparator}$legacyJsonFileName';
 
   bool get hasLegacyData =>
       File(_sqlitePath).existsSync() || File(_jsonPath).existsSync();
 
   Future<LegacyImportResult> run({bool force = false}) async {
-    if (!hasLegacyData) return const LegacyImportResult(LegacyImportStatus.none);
-    final legacyFile = File(_sqlitePath).existsSync() ? File(_sqlitePath) : File(_jsonPath);
+    if (!hasLegacyData) {
+      return const LegacyImportResult(LegacyImportStatus.none);
+    }
+    final legacyFile = File(_sqlitePath).existsSync()
+        ? File(_sqlitePath)
+        : File(_jsonPath);
     final legacyBytes = legacyFile.lengthSync();
-    final attempts = int.tryParse(target.meta('legacy_import_attempts') ?? '') ?? 0;
+    final attempts =
+        int.tryParse(target.meta('legacy_import_attempts') ?? '') ?? 0;
     if (!force && attempts >= maxImportAttempts) {
       return LegacyImportResult(
         LegacyImportStatus.gaveUp,
@@ -137,7 +146,9 @@ final class LegacyVaultImporter {
         File(path).renameSync('$path$importedSuffix');
         for (final suffix in const <String>['-wal', '-shm']) {
           final sidecar = File('$path$suffix');
-          if (sidecar.existsSync()) sidecar.renameSync('$path$importedSuffix$suffix');
+          if (sidecar.existsSync()) {
+            sidecar.renameSync('$path$importedSuffix$suffix');
+          }
         }
       } on Object {
         return LegacyImportResult(
@@ -179,8 +190,10 @@ final class LegacyVaultImporter {
 
     for (final clip in rows) {
       final digest = clipContentSha256(clip);
-      final overBudget = !clip.pinned &&
-          (count >= budget.maxItems || bytes + clip.byteLength > budget.softMaxBytes);
+      final overBudget =
+          !clip.pinned &&
+          (count >= budget.maxItems ||
+              bytes + clip.byteLength > budget.softMaxBytes);
       if (overBudget || !existingDigests.add(digest)) {
         skipped += 1;
         continue;
@@ -201,7 +214,9 @@ final class LegacyVaultImporter {
     if (encoded == null) return null;
     final key = base64Decode(encoded);
     if (key.length != 32) throw const FormatException('legacy key is invalid');
-    final keyHex = key.map((byte) => byte.toRadixString(16).padLeft(2, '0')).join();
+    final keyHex = key
+        .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
+        .join();
     return _pagedRows(path, keyHex);
   }
 
@@ -228,12 +243,17 @@ final class LegacyVaultImporter {
         for (final row in rows) {
           try {
             final decoded = jsonDecode(row['clip_json'] as String);
-            yield ClipItem.fromJson((decoded as Map<Object?, Object?>).cast<String, Object?>());
+            yield ClipItem.fromJson(
+              (decoded as Map<Object?, Object?>).cast<String, Object?>(),
+            );
           } on FormatException {
             // Skip a single corrupt row rather than the whole import.
           }
         }
-        cursor = (rows.last['sort_timestamp'] as String, rows.last['clip_id'] as String);
+        cursor = (
+          rows.last['sort_timestamp'] as String,
+          rows.last['clip_id'] as String,
+        );
       }
     } finally {
       db.close();
@@ -247,7 +267,8 @@ final class LegacyVaultImporter {
     );
     try {
       final clips = await repository.load();
-      return clips.toList()..sort((a, b) => b.sortTimestamp.compareTo(a.sortTimestamp));
+      return clips.toList()
+        ..sort((a, b) => b.sortTimestamp.compareTo(a.sortTimestamp));
     } on Object catch (error) {
       if ('$error'.contains('key is unavailable')) return null;
       rethrow;

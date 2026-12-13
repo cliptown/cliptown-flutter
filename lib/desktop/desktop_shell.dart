@@ -11,6 +11,7 @@ const String openClipTownMenuKey = 'open_cliptown';
 const String hideClipTownMenuKey = 'hide_cliptown';
 const String quitClipTownMenuKey = 'quit_cliptown';
 const String toggleCaptureMenuKey = 'toggle_capture';
+const String openSettingsMenuKey = 'open_settings';
 const String recentClipMenuKeyPrefix = 'recent_clip:';
 
 /// Titles the macOS runner matches to attach native key equivalents; keep them
@@ -47,10 +48,14 @@ class DesktopTrayHandlers {
   const DesktopTrayHandlers({
     required this.onRecentClipSelected,
     required this.onToggleCapture,
+    this.onOpenSettings,
   });
 
   final ValueChanged<String> onRecentClipSelected;
   final VoidCallback onToggleCapture;
+
+  /// Tray "Settings…" (item 12).
+  final VoidCallback? onOpenSettings;
 }
 
 @immutable
@@ -199,6 +204,7 @@ Menu buildTrayMenu(
         label: model.captureOn ? 'Pause capture' : 'Resume capture',
         disabled: !model.captureAvailable,
       ),
+      MenuItem(key: openSettingsMenuKey, label: 'Settings…'),
     ],
   );
 }

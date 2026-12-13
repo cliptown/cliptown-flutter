@@ -17,7 +17,11 @@ final class _RecordingDatabase extends LocalClipDatabase {
     required List<ClipItem> current,
   }) {
     writes.add((upserts.map((clip) => clip.id).toList(), deletedIds));
-    return super.applyChanges(upserts: upserts, deletedIds: deletedIds, current: current);
+    return super.applyChanges(
+      upserts: upserts,
+      deletedIds: deletedIds,
+      current: current,
+    );
   }
 }
 
@@ -97,9 +101,12 @@ void main() {
   test('restart loads the same history from SQLite', () async {
     final reopened = ClipStore(repository: db, clock: () => now);
     await reopened.initialize();
-    expect(
-      reopened.visibleClips.map((clip) => clip.text),
-      <String>['five', 'four', 'three', 'two', 'one'],
-    );
+    expect(reopened.visibleClips.map((clip) => clip.text), <String>[
+      'five',
+      'four',
+      'three',
+      'two',
+      'one',
+    ]);
   });
 }

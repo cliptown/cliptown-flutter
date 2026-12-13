@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show setEquals;
 import 'package:flutter/material.dart';
 
 import '../clipboard/clipboard_controller.dart';
@@ -17,6 +18,11 @@ import '../history/storage/legacy_import_runner.dart';
 import '../history/minilm_semantic_clip_repository.dart';
 import '../src/clip_store.dart';
 import 'memory_guard.dart';
+import '../history/capture_policy.dart';
+import '../history/embeddings/embedding_coordinator.dart';
+import '../history/storage/legacy_vault_import.dart';
+import '../settings/app_settings.dart';
+import '../settings/settings_services.dart';
 import '../state/app_state_machine.dart';
 
 typedef ClipTownStartup = Future<ClipTownStartupResources> Function();
@@ -32,7 +38,15 @@ final class ClipTownStartupResources {
     required this.desktopHotKeyEnabled,
     this.textDedupeWorker,
     this.memoryGuard,
+    this.settingsServices,
+    this.embeddingCoordinator,
   });
+
+  /// Settings storage and hooks for the Settings page (item 12).
+  final SettingsServices? settingsServices;
+
+  /// Bring-your-own-key semantic indexing (item 2).
+  final EmbeddingCoordinator? embeddingCoordinator;
 
   /// Keeps resident memory under the 0.8 GB budget.
   final MemoryGuard? memoryGuard;
@@ -50,6 +64,7 @@ final class ClipTownStartupResources {
 
   void disposeFlutterOwned() {
     memoryGuard?.dispose();
+    embeddingCoordinator?.dispose();
     unawaited(textDedupeWorker?.dispose());
     clipboardController.dispose();
     store.dispose();
@@ -57,6 +72,7 @@ final class ClipTownStartupResources {
 
   Future<void> disposeAll() async {
     memoryGuard?.dispose();
+    embeddingCoordinator?.dispose();
     await textDedupeWorker?.dispose();
     clipboardController.dispose();
     stateMachine.dispose();
@@ -88,12 +104,31 @@ Future<ClipTownStartupResources> bootstrapClipTownRuntime({
     repository = const _UnavailableClipRepository();
   }
 
-  final store = ClipStore(repository: repository);
+  // Persisted settings (item 12) are applied before history loads, so the
+  // item limit and capture choice hold from the first frame.
+  final settings = historyDirectory == null
+      ? SettingsRepository.memory()
+      : SettingsRepository(directory: historyDirectory);
+  final saved = settings.settings;
+  final store = ClipStore(
+    repository: repository,
+    policy: CapturePolicy(
+      captureEnabled: saved.captureEnabled,
+      captureLikelySensitive: saved.captureLikelySensitive,
+      ignoredApplications: saved.ignoredApplications,
+      maxHistoryItems: saved.maxHistoryItems,
+    ),
+  );
   AppStateMachine? stateMachine;
   ClipboardController? clipboardController;
   DesktopLifecycleHost? desktopLifecycleHost;
   try {
     await store.initialize();
+    if (!store.vaultLocked) {
+      await store.setMaxStorageBytes(saved.maxStorageBytes);
+    }
+    // Choices made from the tray or the privacy dialog persist too.
+    store.addListener(() => _persistStorePolicy(store, settings));
 
     final runtime = isDesktop ? AppRuntimeKind.desktop : AppRuntimeKind.mobile;
     stateMachine = store.vaultLocked
@@ -129,7 +164,39 @@ Future<ClipTownStartupResources> bootstrapClipTownRuntime({
     await clipboardController.initialize();
     final textDedupeWorker = TextDedupeWorker(store)..start();
     final memoryGuard = MemoryGuard(store: store)..start();
-    if (localDatabase != null && historyDirectory != null && !store.vaultLocked) {
+    final semantic = repository;
+    final embeddingCoordinator =
+        localDatabase != null && semantic is MiniLmSemanticClipRepository
+        ? EmbeddingCoordinator(
+            settings: settings,
+            database: localDatabase,
+            semantic: semantic,
+          )
+        : null;
+    final database = localDatabase;
+    final directory = historyDirectory;
+    final settingsServices = SettingsServices(
+      settings: settings,
+      storageStats: database?.stats,
+      retryLegacyImport: database == null || directory == null
+          ? null
+          : () async {
+              final result = await importLegacyHistoryInBackground(
+                store: store,
+                database: database,
+                directory: directory,
+                delay: Duration.zero,
+                force: true,
+              );
+              return result.status == LegacyImportStatus.imported ||
+                      result.status == LegacyImportStatus.none
+                  ? null
+                  : result.userMessage;
+            },
+    );
+    if (localDatabase != null &&
+        historyDirectory != null &&
+        !store.vaultLocked) {
       unawaited(
         importLegacyHistoryInBackground(
           store: store,
@@ -142,6 +209,8 @@ Future<ClipTownStartupResources> bootstrapClipTownRuntime({
     return ClipTownStartupResources(
       textDedupeWorker: textDedupeWorker,
       memoryGuard: memoryGuard,
+      settingsServices: settingsServices,
+      embeddingCoordinator: embeddingCoordinator,
       store: store,
       stateMachine: stateMachine,
       runtimeKind: runtime,
@@ -273,6 +342,7 @@ class _ClipTownBootstrapAppState extends State<ClipTownBootstrapApp> {
         desktopLifecycleHost: resources.desktopLifecycleHost,
         desktopBackgroundEnabled: resources.desktopBackgroundEnabled,
         desktopHotKeyEnabled: resources.desktopHotKeyEnabled,
+        settingsServices: resources.settingsServices,
       );
     }
     return _StartupSurface(
@@ -381,4 +451,27 @@ class _UnavailableClipRepository implements ClipRepository {
   @override
   Future<void> save(List<ClipItem> clips) =>
       Future<void>.error(const ClipRepositoryException('vault unavailable'));
+}
+
+/// Mirrors policy changes made outside Settings (tray, privacy dialog) into
+/// the persisted settings file.
+void _persistStorePolicy(ClipStore store, SettingsRepository settings) {
+  final policy = store.policy;
+  final current = settings.settings;
+  if (store.vaultLocked) return;
+  final next = current.copyWith(
+    captureEnabled: policy.captureEnabled,
+    captureLikelySensitive: policy.captureLikelySensitive,
+    ignoredApplications: policy.ignoredApplications,
+    maxHistoryItems: policy.maxHistoryItems,
+    maxStorageBytes: store.maxStorageBytes,
+  );
+  if (next.captureEnabled == current.captureEnabled &&
+      next.captureLikelySensitive == current.captureLikelySensitive &&
+      setEquals(next.ignoredApplications, current.ignoredApplications) &&
+      next.maxHistoryItems == current.maxHistoryItems &&
+      next.maxStorageBytes == current.maxStorageBytes) {
+    return;
+  }
+  settings.update(next);
 }

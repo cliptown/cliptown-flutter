@@ -19,6 +19,7 @@ export 'desktop_shell.dart'
         hideClipTownMenuKey,
         openClipTownMenuKey,
         quitClipTownMenuKey,
+        openSettingsMenuKey,
         toggleCaptureMenuKey;
 
 DesktopTrayAction? desktopTrayActionForMenuKey(String? key) => switch (key) {
@@ -299,6 +300,11 @@ class DesktopLifecycleHost
     if (handlers == null) return;
     if (key == toggleCaptureMenuKey) {
       handlers.onToggleCapture();
+      return;
+    }
+    if (key == openSettingsMenuKey) {
+      unawaited(summon());
+      handlers.onOpenSettings?.call();
       return;
     }
     final clipId = recentClipIdForMenuKey(key);

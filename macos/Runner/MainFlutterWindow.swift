@@ -15,6 +15,8 @@ class MainFlutterWindow: NSWindow {
     WindowActivationChannel.register(
       messenger: flutterViewController.engine.binaryMessenger, window: self)
     TrayMenuKeys.install()
+    AppMenuChannel.register(
+      messenger: flutterViewController.engine.binaryMessenger, window: self)
 
     super.awakeFromNib()
   }
@@ -124,5 +126,53 @@ enum LaunchAtLoginChannel {
         result(FlutterMethodNotImplemented)
       }
     }
+  }
+}
+
+/// `cliptown/app_menu`: wires the application menu's "Settings…" item (⌘,).
+/// The template's "Preferences…" item had no action; it is renamed to the
+/// current macOS wording and asks Flutter to open the Settings page.
+final class AppMenuChannel: NSObject {
+  private static var shared: AppMenuChannel?
+  private let channel: FlutterMethodChannel
+  private weak var window: NSWindow?
+
+  private init(channel: FlutterMethodChannel, window: NSWindow) {
+    self.channel = channel
+    self.window = window
+  }
+
+  static func register(messenger: FlutterBinaryMessenger, window: NSWindow) {
+    let target = AppMenuChannel(
+      channel: FlutterMethodChannel(name: "cliptown/app_menu", binaryMessenger: messenger),
+      window: window)
+    shared = target
+    // The main menu is loaded from MainMenu.xib before or just after the
+    // window; attach on the next main-queue turn so it exists either way.
+    DispatchQueue.main.async { target.installSettingsItem() }
+  }
+
+  private func installSettingsItem() {
+    guard let appMenu = NSApp.mainMenu?.items.first?.submenu else { return }
+    let existing = appMenu.items.first {
+      $0.keyEquivalent == "," || $0.title.hasPrefix("Preferences") || $0.title.hasPrefix("Settings")
+    }
+    let item = existing ?? NSMenuItem()
+    item.title = "Settings…"
+    item.keyEquivalent = ","
+    item.keyEquivalentModifierMask = [.command]
+    item.target = self
+    item.action = #selector(openSettings(_:))
+    item.isEnabled = true
+    if existing == nil {
+      appMenu.insertItem(item, at: min(2, appMenu.items.count))
+    }
+  }
+
+  @objc private func openSettings(_ sender: Any?) {
+    NSApp.unhide(nil)
+    NSApp.activate(ignoringOtherApps: true)
+    window?.makeKeyAndOrderFront(nil)
+    channel.invokeMethod("openSettings", arguments: nil)
   }
 }

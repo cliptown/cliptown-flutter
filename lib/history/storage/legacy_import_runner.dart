@@ -16,7 +16,9 @@ import 'local_clip_database.dart';
 /// searches the same locations.
 Future<String> clipTownDataDirectory() async {
   final support = await getApplicationSupportDirectory();
-  final directory = Directory('${support.path}${Platform.pathSeparator}ClipTown');
+  final directory = Directory(
+    '${support.path}${Platform.pathSeparator}ClipTown',
+  );
   await directory.create(recursive: true);
   return directory.path;
 }

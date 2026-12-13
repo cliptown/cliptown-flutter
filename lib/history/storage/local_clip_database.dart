@@ -47,7 +47,10 @@ abstract interface class IncrementalClipRepository {
 
   /// Loads the newest items, newest first, bounded by [maxItems] and
   /// [maxBytes] of payload. Pinned items are always included first.
-  Future<List<ClipItem>> loadWindow({required int maxItems, required int maxBytes});
+  Future<List<ClipItem>> loadWindow({
+    required int maxItems,
+    required int maxBytes,
+  });
 
   /// Retires items one at a time until [budget] holds. Returns retired ids.
   Future<List<Retirement>> enforceBudget(StorageBudget budget);
@@ -123,7 +126,8 @@ base class LocalClipDatabase
         ? sqlite3.openInMemory()
         : sqlite3.open(path);
     try {
-      final version = database.select('PRAGMA user_version').single.columnAt(0) as int;
+      final version =
+          database.select('PRAGMA user_version').single.columnAt(0) as int;
       if (version > localClipSchemaVersion) {
         throw ClipRepositoryException(
           'local history schema $version is newer than this app supports',
@@ -292,11 +296,10 @@ base class LocalClipDatabase
 
   /// Turns free text into a safe FTS5 prefix query (`"foo"* "bar"*`), or null.
   static String? ftsMatchExpression(String query) {
-    final terms = RegExp(r'[\p{L}\p{N}_]+', unicode: true)
-        .allMatches(query)
-        .map((match) => match.group(0)!)
-        .take(16)
-        .toList();
+    final terms = RegExp(
+      r'[\p{L}\p{N}_]+',
+      unicode: true,
+    ).allMatches(query).map((match) => match.group(0)!).take(16).toList();
     if (terms.isEmpty) return null;
     return terms.map((term) => '"$term"*').join(' ');
   }
@@ -425,7 +428,9 @@ base class LocalClipDatabase
       );
       if (contentChanged) {
         // Stale vectors and blobs must not survive a content edit.
-        db.execute('DELETE FROM clip_vectors WHERE clip_id = ?', <Object?>[clip.id]);
+        db.execute('DELETE FROM clip_vectors WHERE clip_id = ?', <Object?>[
+          clip.id,
+        ]);
       }
       db.execute('DELETE FROM clips_fts WHERE rowid = ?', <Object?>[rowid]);
     }
@@ -435,7 +440,9 @@ base class LocalClipDatabase
         <Object?>[clip.id, base64Decode(data)],
       );
     } else {
-      db.execute('DELETE FROM clip_blobs WHERE clip_id = ?', <Object?>[clip.id]);
+      db.execute('DELETE FROM clip_blobs WHERE clip_id = ?', <Object?>[
+        clip.id,
+      ]);
     }
     db.execute(
       'INSERT INTO clips_fts (rowid, title, body, extra) VALUES (?, ?, ?, ?)',
@@ -455,9 +462,14 @@ base class LocalClipDatabase
   }
 
   void _deleteRow(Database db, String id) {
-    final rows = db.select('SELECT rowid FROM clips WHERE clip_id = ?', <Object?>[id]);
+    final rows = db.select(
+      'SELECT rowid FROM clips WHERE clip_id = ?',
+      <Object?>[id],
+    );
     if (rows.isEmpty) return;
-    db.execute('DELETE FROM clips_fts WHERE rowid = ?', <Object?>[rows.single['rowid']]);
+    db.execute('DELETE FROM clips_fts WHERE rowid = ?', <Object?>[
+      rows.single['rowid'],
+    ]);
     db.execute('DELETE FROM clips WHERE clip_id = ?', <Object?>[id]);
   }
 
@@ -537,13 +549,21 @@ base class LocalClipDatabase
       UPDATE clips SET ${column}_sha256 = ?, ${column}_synced_at = ?
       WHERE clip_id = ? AND content_sha256 = ?
       ''',
-      <Object?>[contentSha256, at.toUtc().millisecondsSinceEpoch, id, contentSha256],
+      <Object?>[
+        contentSha256,
+        at.toUtc().millisecondsSinceEpoch,
+        id,
+        contentSha256,
+      ],
     );
     return db.updatedRows == 1;
   }
 
   /// Items whose current content is not yet confirmed by [target], newest first.
-  List<(String id, String sha256)> pendingUploads(CloudTarget target, {int limit = 100}) {
+  List<(String id, String sha256)> pendingUploads(
+    CloudTarget target, {
+    int limit = 100,
+  }) {
     final column = target == CloudTarget.d1 ? 'd1_sha256' : 'neon_sha256';
     return _open()
         .select(
@@ -554,7 +574,9 @@ base class LocalClipDatabase
           ''',
           <Object?>[limit],
         )
-        .map((row) => (row['clip_id'] as String, row['content_sha256'] as String))
+        .map(
+          (row) => (row['clip_id'] as String, row['content_sha256'] as String),
+        )
         .toList(growable: false);
   }
 
@@ -598,15 +620,22 @@ base class LocalClipDatabase
             final bytes = row['vector'] as Uint8List;
             return (
               row['clip_id'] as String,
-              Float32List.fromList(bytes.buffer.asFloat32List(bytes.offsetInBytes, bytes.lengthInBytes ~/ 4)),
+              Float32List.fromList(
+                bytes.buffer.asFloat32List(
+                  bytes.offsetInBytes,
+                  bytes.lengthInBytes ~/ 4,
+                ),
+              ),
             );
           });
 
   /// Text clips that still need a vector in [space], newest first.
-  List<(String id, String text, String sha256)> missingVectors(String space, {int limit = 64}) =>
-      _open()
-          .select(
-            '''
+  List<(String id, String text, String sha256)> missingVectors(
+    String space, {
+    int limit = 64,
+  }) => _open()
+      .select(
+        '''
             SELECT c.clip_id, c.body, c.content_sha256 FROM clips c
             WHERE c.body IS NOT NULL AND length(trim(c.body)) > 0
               AND NOT EXISTS (
@@ -615,19 +644,24 @@ base class LocalClipDatabase
               )
             ORDER BY c.sort_at DESC LIMIT ?
             ''',
-            <Object?>[space, limit],
-          )
-          .map((row) => (
-                row['clip_id'] as String,
-                row['body'] as String,
-                row['content_sha256'] as String,
-              ))
-          .toList(growable: false);
+        <Object?>[space, limit],
+      )
+      .map(
+        (row) => (
+          row['clip_id'] as String,
+          row['body'] as String,
+          row['content_sha256'] as String,
+        ),
+      )
+      .toList(growable: false);
 
   // ------------------------------------------------------------------ meta
 
   String? meta(String key) {
-    final rows = _open().select('SELECT value FROM meta WHERE key = ?', <Object?>[key]);
+    final rows = _open().select(
+      'SELECT value FROM meta WHERE key = ?',
+      <Object?>[key],
+    );
     return rows.isEmpty ? null : rows.single['value'] as String;
   }
 
@@ -652,13 +686,22 @@ base class LocalClipDatabase
       html: row['html'] as String?,
       dataBase64: blob == null ? null : base64Encode(blob),
       mimeType: row['mime_type'] as String?,
-      fileUris: (jsonDecode(row['file_uris'] as String) as List<Object?>).cast<String>(),
+      fileUris: (jsonDecode(row['file_uris'] as String) as List<Object?>)
+          .cast<String>(),
       sourceApplication: row['source_application'] as String?,
-      createdAt: DateTime.fromMillisecondsSinceEpoch(row['created_at'] as int, isUtc: true),
-      lastUsedAt: DateTime.fromMillisecondsSinceEpoch(row['last_used_at'] as int, isUtc: true),
+      createdAt: DateTime.fromMillisecondsSinceEpoch(
+        row['created_at'] as int,
+        isUtc: true,
+      ),
+      lastUsedAt: DateTime.fromMillisecondsSinceEpoch(
+        row['last_used_at'] as int,
+        isUtc: true,
+      ),
       pinned: row['pinned'] == 1,
       collection: row['collection'] as String?,
-      tags: (jsonDecode(row['tags'] as String) as List<Object?>).cast<String>().toSet(),
+      tags: (jsonDecode(row['tags'] as String) as List<Object?>)
+          .cast<String>()
+          .toSet(),
     );
     return item;
   }
