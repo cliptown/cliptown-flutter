@@ -11,9 +11,9 @@ import 'cache/clip_sqlite_writer.dart';
 import 'cache/clip_write_plan.dart';
 import 'clip_item.dart';
 import 'clip_repository.dart';
+import 'db/connection/sqlite_vault_connection.dart';
 import 'encrypted_clip_repository.dart';
 import 'local_embedding.dart';
-import 'db/connection/sqlite_vault_connection.dart';
 
 const String _databaseKeyName = 'cliptown.clip-history.sqlite.v1.key';
 const int _maxClipCount = 100000;
@@ -255,7 +255,7 @@ class SqliteClipRepository
   Future<void> clear() => _connection.serialize(() async {
     _persistence.invalidate();
     try {
-      await _connection.clear(() => secretStore.delete(_databaseKeyName));
+      await _connection.deleteVault(() => secretStore.delete(_databaseKeyName));
     } on Object catch (error) {
       throw ClipRepositoryException(
         'encrypted SQLite vault clear failed',
