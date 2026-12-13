@@ -7,7 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 /// Golden retention vectors shared with the offline storage CLI
 /// (cliptown-cli `cliptown-storage`, `tests/fixtures/eviction_vectors.json`),
-/// so the app and the CLI retire exactly the same items in the same order.
+/// so both preview the same conditional candidates in the same order.
 ///
 /// Regenerate after an intentional planner change:
 ///   UPDATE_EVICTION_VECTORS=1 flutter test test/eviction_vectors_test.dart
@@ -78,7 +78,7 @@ void main() {
   test('retention golden vectors match the planner', () {
     final generated = const JsonEncoder.withIndent(
       ' ',
-    ).convert(<String, Object?>{'schema_version': 1, 'vectors': _generate()});
+    ).convert(<String, Object?>{'schema_version': 2, 'vectors': _generate()});
     final file = File(_path);
     if (Platform.environment['UPDATE_EVICTION_VECTORS'] == '1' ||
         !file.existsSync()) {
