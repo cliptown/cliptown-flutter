@@ -11,6 +11,7 @@ import 'desktop_lifecycle_controller.dart';
 import 'desktop_shell.dart';
 import 'desktop_shortcuts.dart';
 import 'launch_at_login.dart';
+import '../quick_paste/quick_paste_controller.dart';
 import 'tray_icon.dart';
 import '../state/app_state_machine.dart';
 
@@ -109,6 +110,9 @@ class DesktopLifecycleHost
   }
 
   Future<void> dispose() async {
+    _quickPaste?.removeListener(_syncSurpriseHotKey);
+    _surpriseHeld = false;
+    await _quickPasteTail;
     controller.stateMachine.removeListener(_syncDismissHotKey);
     windowManager.removeListener(this);
     trayManager.removeListener(this);
@@ -200,6 +204,54 @@ class DesktopLifecycleHost
     }
     controller.stateMachine.addListener(_syncDismissHotKey);
     _syncDismissHotKey();
+  }
+
+  QuickPasteController? _quickPaste;
+  Future<void> _quickPasteTail = Future<void>.value();
+  bool _surpriseHeld = false;
+
+  /// Registers ⌃⇧V for quick paste (item 5) and, while a clip from another
+  /// machine is waiting, the one-shot ordinary-paste interception (item 6).
+  Future<void> attachQuickPaste(QuickPasteController quickPaste) async {
+    _quickPaste = quickPaste;
+    try {
+      await hotKeyManager.register(
+        desktopQuickPasteHotKey(),
+        keyDownHandler: (_) =>
+            unawaited(quickPaste.open(QuickPasteTrigger.shortcut)),
+      );
+    } on Object catch (error) {
+      debugPrint('ClipTown quick-paste shortcut is unavailable: $error');
+    }
+    quickPaste.addListener(_syncSurpriseHotKey);
+    _syncSurpriseHotKey();
+  }
+
+  void _syncSurpriseHotKey() {
+    final quickPaste = _quickPaste;
+    if (quickPaste == null) return;
+    final wanted = quickPaste.armed && !controller.isQuitting;
+    if (wanted == _surpriseHeld) return;
+    _surpriseHeld = wanted;
+    final hotKey = desktopSurprisePasteHotKey(isMacOS: Platform.isMacOS);
+    _quickPasteTail = _quickPasteTail.then((_) async {
+      try {
+        if (wanted) {
+          await hotKeyManager.register(
+            hotKey,
+            keyDownHandler: (_) {
+              // Exactly once: open (which consumes the surprise) and let
+              // the listener release the shortcut.
+              unawaited(quickPaste.open(QuickPasteTrigger.surprise));
+            },
+          );
+        } else {
+          await hotKeyManager.unregister(hotKey);
+        }
+      } on Object {
+        // Ordinary paste keeps working; the panel is still on ⌃⇧V.
+      }
+    });
   }
 
   /// Opens the tray menu (recent clips, open/hide/quit) from anywhere.

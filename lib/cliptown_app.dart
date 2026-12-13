@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -19,9 +18,12 @@ import 'history/new_clip_dialog.dart';
 import 'history/text_transform.dart';
 import 'proximity/nearby_share_page.dart';
 import 'settings/settings_page.dart';
+import 'quick_paste/quick_paste_controller.dart';
+import 'quick_paste/quick_paste_overlay.dart';
 import 'settings/settings_services.dart';
 import 'src/clip_store.dart';
 import 'state/app_state_machine.dart';
+import 'ui/thumbnail_cache.dart';
 import 'ui/tooltip_accelerator.dart';
 
 class ClipTownApp extends StatefulWidget {
@@ -37,7 +39,11 @@ class ClipTownApp extends StatefulWidget {
     this.desktopBackgroundEnabled = false,
     this.desktopHotKeyEnabled = false,
     this.settingsServices,
+    this.quickPaste,
   });
+
+  /// The quick-paste panel (items 5 and 6); desktop only.
+  final QuickPasteController? quickPaste;
 
   /// Settings storage and hooks; defaults to in-memory settings.
   final SettingsServices? settingsServices;
@@ -155,8 +161,10 @@ class _ClipTownAppState extends State<ClipTownApp> with WidgetsBindingObserver {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       title: 'ClipTown',
-      builder: (context, child) =>
-          TooltipAccelerator(child: child ?? const SizedBox.shrink()),
+      builder: (context, child) => QuickPasteLayer(
+        controller: widget.quickPaste,
+        child: TooltipAccelerator(child: child ?? const SizedBox.shrink()),
+      ),
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(
           seedColor: const Color(0xff42d3ff),
@@ -1816,28 +1824,6 @@ class _ClipCard extends StatelessWidget {
   }
 }
 
-/// Decoded thumbnail sources, by clip id (most recent last). Reusing the same
-/// bytes object keeps the image cache key stable, so a rebuild hits the cache
-/// instead of decoding (and caching) another copy. Bounded: only rows near the
-/// viewport need it.
-final Map<String, (ClipItem, Uint8List)> _thumbnailSources =
-    <String, (ClipItem, Uint8List)>{};
-const int _maxThumbnailSources = 48;
-
-Uint8List _thumbnailBytes(ClipItem clip) {
-  final cached = _thumbnailSources.remove(clip.id);
-  if (cached != null && identical(cached.$1.dataBase64, clip.dataBase64)) {
-    _thumbnailSources[clip.id] = cached;
-    return cached.$2;
-  }
-  final bytes = base64Decode(clip.dataBase64!);
-  _thumbnailSources[clip.id] = (clip, bytes);
-  while (_thumbnailSources.length > _maxThumbnailSources) {
-    _thumbnailSources.remove(_thumbnailSources.keys.first);
-  }
-  return bytes;
-}
-
 class _ClipPreview extends StatelessWidget {
   const _ClipPreview({required this.clip});
 
@@ -1863,7 +1849,7 @@ class _ClipPreview extends StatelessWidget {
       }
     }
     if (clip.kind == ClipKind.image && clip.dataBase64 != null) {
-      final bytes = _thumbnailBytes(clip);
+      final bytes = thumbnailBytes(clip);
       // Decode at thumbnail size: a full-resolution decode of a 5K
       // screenshot is ~59 MB of pixels for a 56 px square.
       final cacheSize = (56 * MediaQuery.devicePixelRatioOf(context)).ceil();

@@ -14,6 +14,8 @@ import '../history/clip_item.dart';
 import '../history/clip_repository.dart';
 import '../history/text_dedupe_worker.dart';
 import '../history/feed/local_feed.dart';
+import '../quick_paste/quick_paste_controller.dart';
+import '../quick_paste/quick_paste_panel.dart';
 import '../history/storage/local_clip_database.dart';
 import '../history/storage/legacy_import_runner.dart';
 import '../history/minilm_semantic_clip_repository.dart';
@@ -42,7 +44,11 @@ final class ClipTownStartupResources {
     this.settingsServices,
     this.embeddingCoordinator,
     this.localFeed,
+    this.quickPaste,
   });
+
+  /// The ⌃⇧V quick-paste panel and one-time surprise (items 5 and 6).
+  final QuickPasteController? quickPaste;
 
   /// Merges local history with remote sources (Bluetooth, D1, Neon) via
   /// RxDart and ingests what only exists remotely.
@@ -69,6 +75,7 @@ final class ClipTownStartupResources {
   final TextDedupeWorker? textDedupeWorker;
 
   void disposeFlutterOwned() {
+    quickPaste?.dispose();
     unawaited(localFeed?.dispose());
     memoryGuard?.dispose();
     embeddingCoordinator?.dispose();
@@ -78,6 +85,7 @@ final class ClipTownStartupResources {
   }
 
   Future<void> disposeAll() async {
+    quickPaste?.dispose();
     await localFeed?.dispose();
     memoryGuard?.dispose();
     embeddingCoordinator?.dispose();
@@ -179,6 +187,20 @@ Future<ClipTownStartupResources> bootstrapClipTownRuntime({
     final textDedupeWorker = TextDedupeWorker(store)..start();
     final memoryGuard = MemoryGuard(store: store)..start();
     final localFeed = LocalFeed(store);
+    final host = desktopLifecycleHost;
+    final quickPaste = host == null
+        ? null
+        : QuickPasteController(
+            store: store,
+            copy: clipboardController.copy,
+            panel: platformQuickPastePanel(),
+          );
+    if (host != null && quickPaste != null) {
+      // Item 6: a clip that just arrived from another machine makes the next
+      // ordinary paste open the panel, once.
+      localFeed.ingested.listen(quickPaste.noteArrivals);
+      await host.attachQuickPaste(quickPaste);
+    }
     final semantic = repository;
     final embeddingCoordinator =
         localDatabase != null && semantic is MiniLmSemanticClipRepository
@@ -223,6 +245,7 @@ Future<ClipTownStartupResources> bootstrapClipTownRuntime({
 
     return ClipTownStartupResources(
       localFeed: localFeed,
+      quickPaste: quickPaste,
       textDedupeWorker: textDedupeWorker,
       memoryGuard: memoryGuard,
       settingsServices: settingsServices,
@@ -359,6 +382,7 @@ class _ClipTownBootstrapAppState extends State<ClipTownBootstrapApp> {
         desktopBackgroundEnabled: resources.desktopBackgroundEnabled,
         desktopHotKeyEnabled: resources.desktopHotKeyEnabled,
         settingsServices: resources.settingsServices,
+        quickPaste: resources.quickPaste,
       );
     }
     return _StartupSurface(

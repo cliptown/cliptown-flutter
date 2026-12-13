@@ -17,9 +17,16 @@ class MainFlutterWindow: NSWindow {
     TrayMenuKeys.install()
     AppMenuChannel.register(
       messenger: flutterViewController.engine.binaryMessenger, window: self)
+    QuickPastePanelChannel.register(
+      messenger: flutterViewController.engine.binaryMessenger, window: self,
+      controller: flutterViewController)
 
     super.awakeFromNib()
   }
+
+  // The quick-paste panel is borderless; it must still take keyboard focus.
+  override var canBecomeKey: Bool { true }
+  override var canBecomeMain: Bool { true }
 }
 
 /// Native key equivalents for the tray menu, which tray_manager cannot set:
@@ -174,5 +181,120 @@ final class AppMenuChannel: NSObject {
     NSApp.activate(ignoringOtherApps: true)
     window?.makeKeyAndOrderFront(nil)
     channel.invokeMethod("openSettings", arguments: nil)
+  }
+}
+
+/// `cliptown/quick_paste` (items 5 and 6): turns the main window into a
+/// small borderless, transparent, floating panel over the current app, and
+/// back. The app is sandboxed, so it cannot type ⌘V into another app; on
+/// exit it re-activates the app that was frontmost, so one ⌘V pastes there.
+enum QuickPastePanelChannel {
+  private struct Saved {
+    let frame: NSRect
+    let style: NSWindow.StyleMask
+    let level: NSWindow.Level
+    let opaque: Bool
+    let background: NSColor
+    let shadow: Bool
+    let minSize: NSSize
+    let behavior: NSWindow.CollectionBehavior
+    let titleVisibility: NSWindow.TitleVisibility
+    let titlebarTransparent: Bool
+    let visible: Bool
+    let viewBackground: NSColor?
+  }
+
+  private static var saved: Saved?
+  private static var previousApp: NSRunningApplication?
+
+  static func register(
+    messenger: FlutterBinaryMessenger, window: NSWindow,
+    controller: FlutterViewController
+  ) {
+    let channel = FlutterMethodChannel(name: "cliptown/quick_paste", binaryMessenger: messenger)
+    channel.setMethodCallHandler { [weak window, weak controller] call, result in
+      guard let window = window else {
+        result(false)
+        return
+      }
+      switch call.method {
+      case "enter":
+        result(enter(window: window, controller: controller))
+      case "exit":
+        let args = call.arguments as? [String: Any]
+        exit(
+          window: window, controller: controller,
+          returnFocus: args?["returnFocus"] as? Bool ?? true)
+        result(nil)
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+  }
+
+  private static func enter(window: NSWindow, controller: FlutterViewController?) -> Bool {
+    let ownPid = ProcessInfo.processInfo.processIdentifier
+    let front = NSWorkspace.shared.frontmostApplication
+    let wasFocused =
+      front?.processIdentifier == ownPid && window.isVisible && window.isKeyWindow
+    previousApp = (front?.processIdentifier == ownPid) ? nil : front
+    if saved == nil {
+      saved = Saved(
+        frame: window.frame, style: window.styleMask, level: window.level,
+        opaque: window.isOpaque, background: window.backgroundColor,
+        shadow: window.hasShadow, minSize: window.minSize,
+        behavior: window.collectionBehavior,
+        titleVisibility: window.titleVisibility,
+        titlebarTransparent: window.titlebarAppearsTransparent,
+        visible: window.isVisible, viewBackground: controller?.backgroundColor)
+    }
+    let size = NSSize(width: 780, height: 230)
+    let mouse = NSEvent.mouseLocation
+    let screen =
+      NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) })
+      ?? NSScreen.main
+    let area = screen?.visibleFrame ?? window.frame
+    let origin = NSPoint(
+      x: area.midX - size.width / 2, y: area.midY - size.height / 2 + area.height / 6)
+    window.styleMask = [.borderless, .fullSizeContentView]
+    window.isOpaque = false
+    window.backgroundColor = .clear
+    window.hasShadow = true
+    window.minSize = size
+    window.level = .floating
+    window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+    controller?.backgroundColor = .clear
+    window.setFrame(NSRect(origin: origin, size: size), display: true)
+    NSApp.unhide(nil)
+    NSApp.activate(ignoringOtherApps: true)
+    window.makeKeyAndOrderFront(nil)
+    window.orderFrontRegardless()
+    return wasFocused
+  }
+
+  private static func exit(
+    window: NSWindow, controller: FlutterViewController?, returnFocus: Bool
+  ) {
+    guard let state = saved else { return }
+    saved = nil
+    if returnFocus || !state.visible { window.orderOut(nil) }
+    window.styleMask = state.style
+    window.level = state.level
+    window.isOpaque = state.opaque
+    window.backgroundColor = state.background
+    window.hasShadow = state.shadow
+    window.collectionBehavior = state.behavior
+    window.titleVisibility = state.titleVisibility
+    window.titlebarAppearsTransparent = state.titlebarTransparent
+    window.minSize = state.minSize
+    if let background = state.viewBackground { controller?.backgroundColor = background }
+    window.setFrame(state.frame, display: false)
+    if returnFocus {
+      if state.visible { window.orderBack(nil) }
+      previousApp?.activate(options: [])
+    } else if state.visible {
+      window.makeKeyAndOrderFront(nil)
+    }
+    previousApp = nil
   }
 }
