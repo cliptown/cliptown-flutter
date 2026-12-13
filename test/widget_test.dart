@@ -281,6 +281,9 @@ void main() {
     final row = find.text('Deploy command');
     final preview = find.byKey(const Key('clip-preview-expanded'));
     await tester.tap(row);
+    // pumpAndSettle alone need not advance the double-tap recognition timer
+    // when memoized rows schedule no frames. End the first gesture explicitly.
+    await tester.pump(const Duration(milliseconds: 350));
     await tester.pumpAndSettle();
     expect(preview, findsNothing);
     await tester.tap(row);
