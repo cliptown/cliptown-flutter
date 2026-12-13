@@ -62,7 +62,7 @@ final class SqliteVaultConnection {
     _releaseLifetimeLock();
   }
 
-  Future<void> clear(Future<void> Function() deleteKey) async {
+  Future<void> deleteVault(Future<void> Function() deleteKey) async {
     _acquireLifetimeLock();
     _closeDatabase();
     // Explicit clear retains the guard across deletion of files and key.
