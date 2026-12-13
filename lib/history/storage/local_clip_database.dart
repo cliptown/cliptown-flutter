@@ -542,21 +542,17 @@ base class LocalClipDatabase
 
   @override
   Future<List<Retirement>> enforceBudget(StorageBudget budget) async {
-    final plan = planRetention(retentionCandidates(), budget);
-    if (plan.isEmpty) return const <Retirement>[];
-    final db = _open();
-    // One item per transaction: an interruption never loses more than the
-    // item being retired, and readers see steady progress.
-    for (final retirement in plan.retirements) {
-      _transaction(db, () => _deleteRow(db, retirement.id));
-    }
-    db.execute('PRAGMA incremental_vacuum');
-    return plan.retirements;
+    // The planner is advisory. Digest readbacks are observations, not
+    // authenticated, durable retention commitments. Do not delete local rows
+    // to satisfy a storage budget until the receipt and lifetime-lock contract
+    // is implemented. This does not enforce a hard admission cap.
+    return const <Retirement>[];
   }
 
   // -------------------------------------------------------- cloud receipts
 
-  /// Records a verified cloud receipt. Ignored when [contentSha256] is not the
+  /// Records a point-in-time cloud observation, never deletion authority.
+  /// Ignored when [contentSha256] is not the
   /// item's current digest (the content changed after upload).
   bool recordCloudReceipt(
     String id,

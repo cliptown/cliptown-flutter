@@ -161,7 +161,7 @@ void main() {
       expect(db.stats().backedUpToBoth, 0);
     });
 
-    test('enforceBudget retires backed-up large items first', () async {
+    test('enforceBudget preserves history even with both cloud observations', () async {
       await db.save(<ClipItem>[
         imageClip('old-small', 2 << 20, at: 0),
         imageClip('new-large', 3 << 20, at: 5),
@@ -183,8 +183,10 @@ void main() {
           softMaxBytes: 4 << 20,
         ),
       );
-      expect(retired.map((r) => r.id), <String>['new-large']);
-      expect(retired.single.reason, RetirementReason.softLimitBackedUp);
+      expect(retired, isEmpty);
+      expect(await db.findById('new-large'), isNotNull);
+      expect(await db.findById('old-small'), isNotNull);
+      expect(await db.findById('recent'), isNotNull);
     });
 
     test('file database persists across reopen', () async {
