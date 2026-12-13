@@ -304,6 +304,37 @@ void main() {
     },
   );
 
+  test('failed key preparation releases the vault guard without deletion', () async {
+    final clips = demoClipItems();
+    await repository.save(clips);
+    await repository.close();
+    final original = Map<String, String>.of(secrets.values);
+    final wrong = _TestSecrets();
+    await wrong.write(original.keys.single, 'invalid');
+    final owner = SqliteClipRepository(
+      path: path,
+      secretStore: wrong,
+      useStorageLifetimeLock: true,
+    );
+    final peer = SqliteClipRepository(
+      path: path,
+      secretStore: secrets,
+      useStorageLifetimeLock: true,
+    );
+    addTearDown(owner.close);
+    addTearDown(peer.close);
+    await expectLater(owner.load(), throwsA(isA<ClipRepositoryException>()));
+    expect(secrets.values, original);
+    expect(
+      (await peer.load()).map((clip) => clip.toJson()),
+      clips.map((clip) => clip.toJson()),
+    );
+    await peer.close();
+    await wrong.write(original.keys.single, original.values.single);
+    expect(await owner.load(), hasLength(clips.length));
+    await owner.close();
+  });
+
   test('an external database update invalidates a cached snapshot', () async {
     final clips = demoClipItems();
     await repository.save(clips);
