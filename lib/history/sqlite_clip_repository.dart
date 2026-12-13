@@ -52,6 +52,7 @@ class SqliteClipRepository
   final int? maxSerializedHistoryBytes;
   final bool useStorageLifetimeLock;
   Database? _database;
+  bool _failedOpenHandle = false;
   StorageLifetimeLock? _lifetimeLock;
   Future<void> _accessTail = Future<void>.value();
 
@@ -264,6 +265,7 @@ class SqliteClipRepository
   void _closeDatabase() {
     _database?.close();
     _database = null;
+    _failedOpenHandle = false;
     _persistence.invalidate();
   }
 
@@ -304,6 +306,11 @@ class SqliteClipRepository
   });
 
   Future<Database> _open() async {
+    if (_failedOpenHandle) {
+      throw const ClipRepositoryException(
+        'failed SQLite handle must be closed before reopening',
+      );
+    }
     if (_database case final database?) return database;
     Database? opened;
     try {
@@ -357,6 +364,7 @@ class SqliteClipRepository
       // Release only after any partially opened SQLite handle is closed.
       // If close fails, preserve the handle and guard for an explicit close.
       _database = opened;
+      _failedOpenHandle = opened != null;
       _closeDatabase();
       _releaseLifetimeLock();
       if (error is ClipRepositoryException) rethrow;
