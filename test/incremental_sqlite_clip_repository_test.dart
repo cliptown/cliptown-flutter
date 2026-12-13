@@ -194,41 +194,44 @@ void main() {
     },
   );
 
-  test('logical byte admission preserves encrypted history on rejection', () async {
-    final clips = demoClipItems();
-    await repository.save(clips);
-    await repository.close();
-    final bytes = clips.fold<int>(
-      0,
-      (total, clip) => total + utf8.encode(jsonEncode(clip.toJson())).length,
-    );
-    final capped = SqliteClipRepository(
-      path: path,
-      secretStore: secrets,
-      maxSerializedHistoryBytes: bytes,
-    );
-    try {
-      await capped.save(clips);
-      final enlarged = <ClipItem>[
-        clips.first.copyWith(title: '${clips.first.title} é😀'),
-        ...clips.skip(1),
-      ];
-      await expectLater(
-        capped.save(enlarged),
-        throwsA(isA<ClipStorageLimitException>()),
+  test(
+    'logical byte admission preserves encrypted history on rejection',
+    () async {
+      final clips = demoClipItems();
+      await repository.save(clips);
+      await repository.close();
+      final bytes = clips.fold<int>(
+        0,
+        (total, clip) => total + utf8.encode(jsonEncode(clip.toJson())).length,
       );
-      expect(
-        (await capped.load()).map((clip) => clip.toJson()),
-        clips.map((clip) => clip.toJson()),
+      final capped = SqliteClipRepository(
+        path: path,
+        secretStore: secrets,
+        maxSerializedHistoryBytes: bytes,
       );
-      await capped.save(clips.skip(1).toList());
-      expect(await capped.load(), hasLength(clips.length - 1));
-      await capped.save(clips);
-      expect(await capped.load(), hasLength(clips.length));
-    } finally {
-      await capped.close();
-    }
-  });
+      try {
+        await capped.save(clips);
+        final enlarged = <ClipItem>[
+          clips.first.copyWith(title: '${clips.first.title} é😀'),
+          ...clips.skip(1),
+        ];
+        await expectLater(
+          capped.save(enlarged),
+          throwsA(isA<ClipStorageLimitException>()),
+        );
+        expect(
+          (await capped.load()).map((clip) => clip.toJson()),
+          clips.map((clip) => clip.toJson()),
+        );
+        await capped.save(clips.skip(1).toList());
+        expect(await capped.load(), hasLength(clips.length - 1));
+        await capped.save(clips);
+        expect(await capped.load(), hasLength(clips.length));
+      } finally {
+        await capped.close();
+      }
+    },
+  );
 
   test('oversized existing history remains readable and can shrink', () async {
     final clips = demoClipItems();
