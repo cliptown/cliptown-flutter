@@ -140,6 +140,57 @@ void main() {
     },
   );
 
+  test('same ID with changed metadata never overwrites the local row', () async {
+    await writeLegacy(3);
+    final target = LocalClipDatabase.memory();
+    addTearDown(target.close);
+    final local = _clip(1).copyWith(pinned: true, title: 'Local edit');
+    await target.save([local]);
+    final result = await LegacyVaultImporter(
+      directory: dir.path,
+      target: target,
+      secretStore: secrets,
+      budget: const StorageBudget(maxItems: 100),
+    ).run();
+    expect(result.status, LegacyImportStatus.imported);
+    expect(result.imported, 2);
+    expect(result.conflicts, 1);
+    expect((await target.findById(local.id))!.toJson(), local.toJson());
+    expect(await target.load(), hasLength(3));
+    expect(File('${dir.path}/$legacySqliteFileName').existsSync(), isTrue);
+  });
+
+  test('identical payload under distinct IDs preserves distinct metadata', () async {
+    final target = LocalClipDatabase.memory();
+    addTearDown(target.close);
+    final a = _clip(1);
+    final b = ClipItem(
+      id: 'different-id',
+      kind: a.kind,
+      title: a.title,
+      text: a.text,
+      createdAt: a.createdAt,
+      lastUsedAt: a.lastUsedAt,
+      pinned: true,
+    );
+    const budget = StorageBudget(maxItems: 100);
+    expect(target.stageLegacyClip(a, budget), LegacyStageOutcome.copied);
+    expect(target.stageLegacyClip(b, budget), LegacyStageOutcome.copied);
+    expect(target.stageLegacyClip(b, budget), LegacyStageOutcome.alreadyPresent);
+    expect((await target.findById(b.id))!.toJson(), b.toJson());
+    final precise = ClipItem(
+      id: 'precise',
+      kind: ClipKind.text,
+      title: 'Precise',
+      text: 'precise',
+      createdAt: a.createdAt.add(const Duration(microseconds: 1)),
+      lastUsedAt: a.lastUsedAt,
+    );
+    expect(target.stageLegacyClip(precise, budget), LegacyStageOutcome.unrepresentable);
+    expect(await target.findById(precise.id), isNull);
+    expect(await target.load(), hasLength(2));
+  });
+
   test(
     'a declined Keychain prompt is not repeated on the next launch',
     () async {
