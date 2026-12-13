@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -18,8 +17,13 @@ import 'history/clipboard_snapshot.dart';
 import 'history/new_clip_dialog.dart';
 import 'history/text_transform.dart';
 import 'proximity/nearby_share_page.dart';
+import 'settings/settings_page.dart';
+import 'quick_paste/quick_paste_controller.dart';
+import 'quick_paste/quick_paste_overlay.dart';
+import 'settings/settings_services.dart';
 import 'src/clip_store.dart';
 import 'state/app_state_machine.dart';
+import 'ui/thumbnail_cache.dart';
 import 'ui/tooltip_accelerator.dart';
 
 class ClipTownApp extends StatefulWidget {
@@ -34,7 +38,15 @@ class ClipTownApp extends StatefulWidget {
     this.desktopShell,
     this.desktopBackgroundEnabled = false,
     this.desktopHotKeyEnabled = false,
+    this.settingsServices,
+    this.quickPaste,
   });
+
+  /// The quick-paste panel (items 5 and 6); desktop only.
+  final QuickPasteController? quickPaste;
+
+  /// Settings storage and hooks; defaults to in-memory settings.
+  final SettingsServices? settingsServices;
 
   final ClipStore? store;
   final AppStateMachine? stateMachine;
@@ -55,6 +67,8 @@ class ClipTownApp extends StatefulWidget {
 class _ClipTownAppState extends State<ClipTownApp> with WidgetsBindingObserver {
   late final ClipStore store = widget.store ?? ClipStore();
   late final bool ownsStore = widget.store == null;
+  late final SettingsServices settingsServices =
+      widget.settingsServices ?? SettingsServices();
   late final AppStateMachine stateMachine =
       widget.stateMachine ??
       widget.clipboardController?.stateMachine ??
@@ -147,8 +161,10 @@ class _ClipTownAppState extends State<ClipTownApp> with WidgetsBindingObserver {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       title: 'ClipTown',
-      builder: (context, child) =>
-          TooltipAccelerator(child: child ?? const SizedBox.shrink()),
+      builder: (context, child) => QuickPasteLayer(
+        controller: widget.quickPaste,
+        child: TooltipAccelerator(child: child ?? const SizedBox.shrink()),
+      ),
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(
           seedColor: const Color(0xff42d3ff),
@@ -173,6 +189,7 @@ class _ClipTownAppState extends State<ClipTownApp> with WidgetsBindingObserver {
         desktopShell: widget.desktopShell ?? widget.desktopLifecycleHost,
         desktopBackgroundEnabled: widget.desktopBackgroundEnabled,
         desktopHotKeyEnabled: widget.desktopHotKeyEnabled,
+        settingsServices: settingsServices,
       ),
     );
   }
@@ -209,7 +226,10 @@ class ClipTownHome extends StatefulWidget {
     this.desktopShell,
     this.desktopBackgroundEnabled = false,
     this.desktopHotKeyEnabled = false,
+    this.settingsServices,
   });
+
+  final SettingsServices? settingsServices;
 
   final ClipStore store;
   final AppStateMachine stateMachine;
@@ -238,8 +258,15 @@ class _ClipTownHomeState extends State<ClipTownHome> {
   final Map<String, GlobalKey> _rowKeys = <String, GlobalKey>{};
   String? _expandedClipId;
 
-  GlobalKey _rowKeyFor(String id) =>
-      _rowKeys.putIfAbsent(id, () => GlobalKey(debugLabel: 'clip-row'));
+  GlobalKey _rowKeyFor(String id) => _rowKeys.putIfAbsent(id, () {
+    final key = GlobalKey(debugLabel: 'clip-row');
+    _rowIds[key] = id;
+    return key;
+  });
+
+  final Expando<String> _rowIds = Expando<String>('clip-row-id');
+
+  String? _rowIdForKey(Key key) => key is GlobalKey ? _rowIds[key] : null;
 
   void _collapseRow(String id) {
     if (_expandedClipId == id) setState(() => _expandedClipId = null);
@@ -261,7 +288,16 @@ class _ClipTownHomeState extends State<ClipTownHome> {
     _syncTrayMenu();
     store.addListener(_onStoreStatus);
     WidgetsBinding.instance.addPostFrameCallback((_) => _onStoreStatus());
+    // macOS application menu "Settings…" (⌘,), see AppMenuChannel in
+    // macos/Runner/MainFlutterWindow.swift.
+    _appMenuChannel.setMethodCallHandler((call) async {
+      if (call.method == 'openSettings') await _openSettings();
+    });
   }
+
+  static const MethodChannel _appMenuChannel = MethodChannel(
+    'cliptown/app_menu',
+  );
 
   @override
   void didUpdateWidget(ClipTownHome oldWidget) {
@@ -285,6 +321,7 @@ class _ClipTownHomeState extends State<ClipTownHome> {
 
   @override
   void dispose() {
+    _appMenuChannel.setMethodCallHandler(null);
     desktopShell?.summonCount.removeListener(_onSummoned);
     store.removeListener(_onStoreStatus);
     store.removeListener(_syncTrayMenu);
@@ -333,6 +370,7 @@ class _ClipTownHomeState extends State<ClipTownHome> {
             !stateMachine.state.captureRequested,
           ),
         ),
+        onOpenSettings: () => unawaited(_openSettings()),
       ),
     );
   }
@@ -503,6 +541,14 @@ class _ClipTownHomeState extends State<ClipTownHome> {
       _KeyBinding(const SingleActivator(LogicalKeyboardKey.escape), _onEscape),
       _KeyBinding(dismissActivator, () => unawaited(desktopShell?.dismiss())),
       _KeyBinding(
+        SingleActivator(
+          LogicalKeyboardKey.comma,
+          meta: _isApple,
+          control: !_isApple,
+        ),
+        () => unawaited(_openSettings()),
+      ),
+      _KeyBinding(
         const SingleActivator(LogicalKeyboardKey.keyP, alt: true),
         () {
           final clip = _selectedClip;
@@ -588,6 +634,8 @@ class _ClipTownHomeState extends State<ClipTownHome> {
   Widget _buildScaffold(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
+        centerTitle: false,
+        titleSpacing: 16,
         title: const _AppTitle(),
         actions: <Widget>[
           IconButton(
@@ -641,18 +689,50 @@ class _ClipTownHomeState extends State<ClipTownHome> {
             ),
         ],
       ),
-      floatingActionButton: ListenableBuilder(
-        listenable: stateMachine,
-        builder: (context, _) => FloatingActionButton.extended(
-          key: const Key('add-manual-clip'),
-          tooltip:
-              'Type or paste a clip by hand. It is stored only in your '
-              'encrypted local history.',
-          onPressed: stateMachine.state.permitsLocalWork
-              ? _addManualClip
-              : null,
-          icon: const Icon(Icons.add),
-          label: const Text('New clip'),
+      // Item 12: Settings bottom-left, opposite "New clip" bottom-right.
+      floatingActionButtonLocation: FloatingActionButtonLocation.centerFloat,
+      floatingActionButton: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: LayoutBuilder(
+          builder: (context, constraints) => Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: <Widget>[
+              // On a phone-width window Settings drops its label so both
+              // buttons fit side by side.
+              if (constraints.maxWidth < 420)
+                FloatingActionButton(
+                  key: const Key('open-settings'),
+                  heroTag: 'open-settings',
+                  tooltip: 'Settings',
+                  onPressed: () => unawaited(_openSettings()),
+                  child: const Icon(Icons.settings_outlined),
+                )
+              else
+                FloatingActionButton.extended(
+                  key: const Key('open-settings'),
+                  heroTag: 'open-settings',
+                  tooltip: 'Settings (${_isApple ? '⌘' : 'Ctrl+'},)',
+                  onPressed: () => unawaited(_openSettings()),
+                  icon: const Icon(Icons.settings_outlined),
+                  label: const Text('Settings'),
+                ),
+              ListenableBuilder(
+                listenable: stateMachine,
+                builder: (context, _) => FloatingActionButton.extended(
+                  key: const Key('add-manual-clip'),
+                  heroTag: 'add-manual-clip',
+                  tooltip:
+                      'Type or paste a clip by hand. It is stored only in your '
+                      'local history on this device.',
+                  onPressed: stateMachine.state.permitsLocalWork
+                      ? _addManualClip
+                      : null,
+                  icon: const Icon(Icons.add),
+                  label: const Text('New clip'),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
       body: SafeArea(
@@ -681,44 +761,38 @@ class _ClipTownHomeState extends State<ClipTownHome> {
     final clips = localWorkAllowed ? store.visibleClips : const <ClipItem>[];
     _visibleClips = clips;
     // Forget keys of rows that are no longer in the list.
-    final visibleIds = <String>{for (final clip in clips) clip.id};
-    _rowKeys.removeWhere((id, _) => !visibleIds.contains(id));
-    if (_expandedClipId case final id? when !visibleIds.contains(id)) {
+    final indexById = <String, int>{
+      for (final (index, clip) in clips.indexed) clip.id: index,
+    };
+    _rowKeys.removeWhere((id, _) => !indexById.containsKey(id));
+    if (_expandedClipId case final id? when !indexById.containsKey(id)) {
       _expandedClipId = null;
     }
     final selectedIndex = clips.isEmpty
         ? -1
         : _selectedIndex.clamp(0, clips.length - 1);
-    final now = DateTime.now();
+    // Minute resolution: relative times ("5m ago") only change per minute,
+    // so rows can be reused between rebuilds within the same minute.
+    final wall = DateTime.now();
+    final now = DateTime(
+      wall.year,
+      wall.month,
+      wall.day,
+      wall.hour,
+      wall.minute,
+    );
+    final queuedIds = store.queuedIds.toSet();
     final header = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        // The privacy explanation is the headline's tooltip, not body text.
-        Align(
-          alignment: Alignment.centerLeft,
-          child: Tooltip(
-            key: const Key('security-boundary-copy'),
-            message: !localWorkAllowed
-                ? 'Encrypted history is locked. ClipTown refuses to capture or '
-                      'fall back to plaintext.'
-                : 'History is encrypted locally. Likely secrets are skipped by '
-                      'default, and cloud sync remains off until reviewed key '
-                      'management is connected.',
-            child: Text(
-              'Your clipboard, private and useful.',
-              key: const Key('app-headline'),
-              style: Theme.of(context).textTheme.headlineSmall,
-            ),
-          ),
-        ),
-        const SizedBox(height: 10),
+        // The tagline lives in the app bar next to the logo (see _AppTitle).
         _StatusBanner(
           // Persistent state only; one-off results ("Existing item moved to
           // the top", "Copied") are shown as toasts (see _showStatusToast).
           message:
               clipboardController.errorMessage ??
               (!localWorkAllowed
-                  ? 'Encrypted history is locked. Capture remains off.'
+                  ? 'Local history could not be opened. Capture remains off.'
                   : stateMachine.state.permitsCaptureWork
                   ? 'Capture ready'
                   : 'Capture paused — existing history remains searchable'),
@@ -780,47 +854,85 @@ class _ClipTownHomeState extends State<ClipTownHome> {
                         padding: const EdgeInsets.only(bottom: 88),
                         sliver: SliverList(
                           key: const Key('clip-history-list'),
-                          delegate: SliverChildBuilderDelegate((
-                            context,
-                            index,
-                          ) {
-                            if (index.isOdd) return const SizedBox(height: 8);
-                            final clipIndex = index ~/ 2;
-                            final clip = clips[clipIndex];
-                            final selected = clipIndex == selectedIndex;
-                            return _ExpandingRow(
-                              key: _rowKeyFor(clip.id),
-                              expanded: clip.id == _expandedClipId,
-                              onCollapse: () => _collapseRow(clip.id),
-                              builder: (context, fitExtra, overflowExtra) =>
-                                  _ClipCard(
-                                    clip: clip,
-                                    now: now,
-                                    selected: selected,
-                                    extraHeight: fitExtra,
-                                    overflowExtraHeight: overflowExtra,
-                                    quickCopyLabel: clipIndex < 9
-                                        ? '${_isApple ? '⌘' : 'Ctrl+'}${clipIndex + 1}'
-                                        : null,
-                                    onSelect: () => setState(() {
-                                      _selectedIndex = clipIndex;
-                                      _expandedClipId = clip.id;
-                                    }),
-                                    queued: store.queuedIds.contains(clip.id),
-                                    onCopy: () => _run(
-                                      () => clipboardController.copy(clip),
-                                    ),
-                                    onToggleQueued: () => _runLocal(
-                                      () => store.toggleQueued(clip.id),
-                                    ),
-                                    onTogglePinned: () => _runLocal(
-                                      () => store.togglePinned(clip.id),
-                                    ),
-                                    onAction: (action) =>
-                                        _handleClipAction(clip, action),
+                          delegate: SliverChildBuilderDelegate(
+                            // With 1000s of rows only those in frame are
+                            // built. When an item arrives at the top, this
+                            // maps each existing row to its new index so its
+                            // element (and memoised widget) is kept instead
+                            // of rebuilt.
+                            findChildIndexCallback: (key) {
+                              final id = _rowIdForKey(key);
+                              final index = id == null ? null : indexById[id];
+                              return index == null ? null : index * 2;
+                            },
+                            (context, index) {
+                              if (index.isOdd) return const SizedBox(height: 8);
+                              final clipIndex = index ~/ 2;
+                              final clip = clips[clipIndex];
+                              final selected = clipIndex == selectedIndex;
+                              final queued = queuedIds.contains(clip.id);
+                              final quickCopyLabel = clipIndex < 9
+                                  ? '${_isApple ? '⌘' : 'Ctrl+'}${clipIndex + 1}'
+                                  : null;
+                              return _ExpandingRow(
+                                key: _rowKeyFor(clip.id),
+                                expanded: clip.id == _expandedClipId,
+                                onCollapse: () => _collapseRow(clip.id),
+                                // Item 9: a row whose inputs did not change
+                                // reuses its widget, so a change to one clip
+                                // rebuilds one row, not the whole list.
+                                // Not the absolute index: an insert above
+                                // would otherwise rebuild every visible row.
+                                memoKey: (
+                                  clip,
+                                  quickCopyLabel,
+                                  selected,
+                                  queued,
+                                  now.millisecondsSinceEpoch,
+                                ),
+                                builder: (context, expansion) => _ClipCard(
+                                  clip: clip,
+                                  now: now,
+                                  selected: selected,
+                                  expansion: expansion,
+                                  quickCopyLabel: quickCopyLabel,
+                                  // Item 7: a click selects; a click on the
+                                  // selected row expands (or shrinks) it. A
+                                  // double-click is exactly select + expand,
+                                  // with no double-tap recogniser delaying
+                                  // single clicks or the row's own buttons.
+                                  onSelect: () => setState(() {
+                                    if (selected) {
+                                      _expandedClipId =
+                                          _expandedClipId == clip.id
+                                          ? null
+                                          : clip.id;
+                                    } else {
+                                      // Resolved at tap time: a memoised row
+                                      // may have moved since it was built.
+                                      final index = _visibleClips.indexWhere(
+                                        (item) => item.id == clip.id,
+                                      );
+                                      if (index >= 0) _selectedIndex = index;
+                                    }
+                                  }),
+                                  queued: queued,
+                                  onCopy: () => _run(
+                                    () => clipboardController.copy(clip),
                                   ),
-                            );
-                          }, childCount: clips.length * 2 - 1),
+                                  onToggleQueued: () => _runLocal(
+                                    () => store.toggleQueued(clip.id),
+                                  ),
+                                  onTogglePinned: () => _runLocal(
+                                    () => store.togglePinned(clip.id),
+                                  ),
+                                  onAction: (action) =>
+                                      _handleClipAction(clip, action),
+                                ),
+                              );
+                            },
+                            childCount: clips.length * 2 - 1,
+                          ),
                         ),
                       ),
                   ],
@@ -848,7 +960,6 @@ class _ClipTownHomeState extends State<ClipTownHome> {
           child: Icon(Icons.search),
         ),
         labelText: 'Search content, related text, tags, collections, and apps',
-        helperText: '↑ ↓ to select • Return copies • Esc clears or hides',
       ),
     );
   }
@@ -1270,6 +1381,32 @@ class _ClipTownHomeState extends State<ClipTownHome> {
     }
   }
 
+  bool _settingsOpen = false;
+
+  /// Opens Settings (item 12) from the button, the app menu or the tray.
+  Future<void> _openSettings() async {
+    if (_settingsOpen || !mounted) return;
+    _settingsOpen = true;
+    final services = widget.settingsServices ?? SettingsServices();
+    try {
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute<void>(
+          builder: (_) => SettingsPage(
+            settings: services.settings,
+            store: store,
+            captureOn: stateMachine.state.captureRequested,
+            onCaptureChanged: clipboardController.setCaptureEnabled,
+            storageStats: services.storageStats,
+            onRetryLegacyImport: services.retryLegacyImport,
+            cloudSync: services.cloudSync,
+          ),
+        ),
+      );
+    } finally {
+      _settingsOpen = false;
+    }
+  }
+
   Future<void> _showPrivacySettings() async {
     final launchAtLogin = desktopShell?.launchAtLogin;
     bool? openAtLogin;
@@ -1446,8 +1583,7 @@ class _ClipCard extends StatelessWidget {
     required this.now,
     required this.selected,
     required this.onSelect,
-    this.extraHeight = 0,
-    this.overflowExtraHeight = 0,
+    this.expansion = 0,
     this.quickCopyLabel,
     required this.queued,
     required this.onCopy,
@@ -1462,8 +1598,8 @@ class _ClipCard extends StatelessWidget {
   final VoidCallback onSelect;
 
   /// Animated extra room while the row is expanded (see _ExpandingRow).
-  final double extraHeight;
-  final double overflowExtraHeight;
+  /// Expansion progress of the content preview, 0..1 (item 7).
+  final double expansion;
   final String? quickCopyLabel;
   final bool queued;
   final VoidCallback onCopy;
@@ -1491,6 +1627,19 @@ class _ClipCard extends StatelessWidget {
           padding: const EdgeInsets.all(12),
           child: LayoutBuilder(
             builder: (context, constraints) {
+              // Expanded (double-click), the text leaves the column beside the
+              // action icons and takes the whole row width below them, with
+              // long lines kept whole and scrollable sideways.
+              final expanded = expansion > 0;
+              final preview = ClipContentPreview(
+                key: Key('clip-preview-${clip.id}'),
+                text: clip.summary,
+                expansion: expansion,
+                wrapWhenExpanded: false,
+                style: clip.kind == ClipKind.code
+                    ? const TextStyle(fontFamily: 'monospace')
+                    : null,
+              );
               final details = Column(
                 key: Key('clip-${clip.id}'),
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -1500,16 +1649,10 @@ class _ClipCard extends StatelessWidget {
                     style: Theme.of(context).textTheme.titleMedium,
                   ),
                   const SizedBox(height: 4),
-                  ClipContentPreview(
-                    key: Key('clip-preview-${clip.id}'),
-                    text: clip.summary,
-                    extraHeight: extraHeight,
-                    overflowExtraHeight: overflowExtraHeight,
-                    style: clip.kind == ClipKind.code
-                        ? const TextStyle(fontFamily: 'monospace')
-                        : null,
-                  ),
-                  const SizedBox(height: 8),
+                  if (!expanded) ...<Widget>[
+                    preview,
+                    const SizedBox(height: 8),
+                  ],
                   Wrap(
                     spacing: 6,
                     runSpacing: 4,
@@ -1665,6 +1808,10 @@ class _ClipCard extends StatelessWidget {
                         Expanded(child: details),
                       ],
                     ),
+                    if (expanded) ...<Widget>[
+                      const SizedBox(height: 8),
+                      preview,
+                    ],
                     const SizedBox(height: 4),
                     Align(
                       alignment: Alignment.centerRight,
@@ -1673,7 +1820,7 @@ class _ClipCard extends StatelessWidget {
                   ],
                 );
               }
-              return Row(
+              final row = Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
                   _ClipPreview(clip: clip),
@@ -1681,6 +1828,11 @@ class _ClipCard extends StatelessWidget {
                   Expanded(child: details),
                   ...actions,
                 ],
+              );
+              if (!expanded) return row;
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[row, const SizedBox(height: 8), preview],
               );
             },
           ),
@@ -1715,12 +1867,18 @@ class _ClipPreview extends StatelessWidget {
       }
     }
     if (clip.kind == ClipKind.image && clip.dataBase64 != null) {
+      final bytes = thumbnailBytes(clip);
+      // Decode at thumbnail size: a full-resolution decode of a 5K
+      // screenshot is ~59 MB of pixels for a 56 px square.
+      final cacheSize = (56 * MediaQuery.devicePixelRatioOf(context)).ceil();
       return ClipRRect(
         borderRadius: BorderRadius.circular(8),
         child: Image.memory(
-          base64Decode(clip.dataBase64!),
+          bytes,
           width: 56,
           height: 56,
+          cacheWidth: cacheSize,
+          gaplessPlayback: true,
           fit: BoxFit.cover,
           errorBuilder: (_, _, _) =>
               const _KindAvatar(label: 'I', tooltip: 'Image'),
@@ -1916,11 +2074,16 @@ class _AppTitle extends StatelessWidget {
   const _AppTitle();
 
   @override
-  Widget build(BuildContext context) => Row(
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) =>
+        _row(context, showTagline: constraints.maxWidth >= 220),
+  );
+
+  Widget _row(BuildContext context, {required bool showTagline}) => Row(
     mainAxisSize: MainAxisSize.min,
     children: <Widget>[
       Tooltip(
-        message: 'ClipTown — encrypted, searchable clipboard history',
+        message: 'ClipTown — private, searchable clipboard history',
         child: ClipRRect(
           borderRadius: BorderRadius.circular(7),
           child: Image.asset(
@@ -1934,89 +2097,89 @@ class _AppTitle extends StatelessWidget {
         ),
       ),
       const SizedBox(width: 10),
-      const Text('ClipTown'),
+      const Flexible(
+        child: Text('ClipTown', maxLines: 1, overflow: TextOverflow.clip),
+      ),
+      if (showTagline) const SizedBox(width: 12),
+      // Item 11: the tagline sits beside the name, small, left of the
+      // app-bar actions (Bluetooth first), instead of on its own line.
+      if (showTagline)
+        Flexible(
+          flex: 3,
+          child: Tooltip(
+            key: const Key('security-boundary-copy'),
+            message:
+                'History is stored only on this device. Likely secrets are '
+                'skipped by default. Anything sent over the internet is '
+                'encrypted.',
+            child: Text(
+              'Your clipboard, private and useful.',
+              key: const Key('app-headline'),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+        ),
     ],
   );
 }
 
-/// A history row that grows taller while expanded: [expandedRowGrowth] (15%)
-/// when its text fits, [expandedOverflowRowGrowth] (25%) when the text is
-/// longer than the collapsed row (the clip text decides, since only it knows
-/// whether its lines overflow at the current width).
+/// A history row that can expand to show its whole clip (item 7), and that
+/// reuses its built widget while its inputs are unchanged (item 9).
 ///
-/// The owner sets [expanded] when the row is clicked; any tap outside the row
-/// calls [onCollapse]. The row measures its own collapsed height right after it
-/// expands and animates an expansion progress (0 to 1), handing [builder] the
-/// extra room for both cases.
+/// [memoKey] captures everything the row renders (the immutable clip, its
+/// index, selection, queue state and the minute used for relative times).
+/// When the list rebuilds for an unrelated change, the row returns the same
+/// widget instance and Flutter skips its subtree.
 class _ExpandingRow extends StatefulWidget {
   const _ExpandingRow({
     super.key,
     required this.expanded,
     required this.onCollapse,
+    required this.memoKey,
     required this.builder,
   });
 
   final bool expanded;
   final VoidCallback onCollapse;
-  final Widget Function(
-    BuildContext context,
-    double fitExtraHeight,
-    double overflowExtraHeight,
-  )
-  builder;
+  final Object memoKey;
+  final Widget Function(BuildContext context, double expansion) builder;
 
   @override
   State<_ExpandingRow> createState() => _ExpandingRowState();
 }
 
 class _ExpandingRowState extends State<_ExpandingRow> {
-  double _collapsedHeight = 0;
+  Object? _cachedKey;
+  double _cachedExpansion = -1;
+  Widget? _cached;
 
-  @override
-  void initState() {
-    super.initState();
-    // Created already expanded (e.g. scrolled back into view): measure after
-    // the first, collapsed-height layout.
-    if (widget.expanded) _measureAfterLayout();
-  }
-
-  @override
-  void didUpdateWidget(_ExpandingRow oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.expanded && !oldWidget.expanded) {
-      // Sizes cannot be read during build: measure the still-collapsed row
-      // right after this frame's layout, then animate the extra room in.
-      _collapsedHeight = 0;
-      _measureAfterLayout();
+  Widget _build(BuildContext context, double expansion) {
+    final cached = _cached;
+    if (cached != null &&
+        expansion == _cachedExpansion &&
+        _cachedKey == widget.memoKey) {
+      return cached;
     }
-  }
-
-  void _measureAfterLayout() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !widget.expanded) return;
-      final height = context.size?.height ?? 0;
-      if (height > 0 && height != _collapsedHeight) {
-        setState(() => _collapsedHeight = height);
-      }
-    });
+    _cachedKey = widget.memoKey;
+    _cachedExpansion = expansion;
+    return _cached = widget.builder(context, expansion);
   }
 
   @override
   Widget build(BuildContext context) {
-    final target = widget.expanded && _collapsedHeight > 0 ? 1.0 : 0.0;
     return TapRegion(
       onTapOutside: (_) {
         if (widget.expanded) widget.onCollapse();
       },
       child: TweenAnimationBuilder<double>(
-        tween: Tween<double>(end: target),
+        tween: Tween<double>(end: widget.expanded ? 1 : 0),
         duration: const Duration(milliseconds: 160),
         curve: Curves.easeOutCubic,
-        builder: (context, progress, _) => widget.builder(
-          context,
-          _collapsedHeight * expandedRowGrowth * progress,
-          _collapsedHeight * expandedOverflowRowGrowth * progress,
-        ),
+        builder: (context, expansion, _) => _build(context, expansion),
       ),
     );
   }

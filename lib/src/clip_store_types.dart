@@ -44,3 +44,10 @@ List<ClipItem> mostRecentOf(Iterable<ClipItem> clips, int limit) {
   }
   return top;
 }
+
+/// History display order: capture order, newest first. Deliberately ignores
+/// lastUsedAt so re-copying or pasting an item never moves its row (item 9).
+int compareDisplayOrder(ClipItem a, ClipItem b) {
+  final byCreated = b.createdAt.compareTo(a.createdAt);
+  return byCreated != 0 ? byCreated : b.id.compareTo(a.id);
+}

@@ -115,5 +115,5 @@ String captureRejectionLabel(CaptureRejectionReason reason) => switch (reason) {
   CaptureRejectionReason.ignoredApplication => 'Excluded application ignored',
   CaptureRejectionReason.likelySensitive => 'Likely sensitive content ignored',
   CaptureRejectionReason.tooLarge => 'Clipboard item exceeds the size limit',
-  CaptureRejectionReason.vaultUnavailable => 'Encrypted history is locked',
+  CaptureRejectionReason.vaultUnavailable => 'Local history is unavailable',
 };

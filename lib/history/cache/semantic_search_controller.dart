@@ -19,6 +19,11 @@ final class SemanticSearchController {
 
   StreamSubscription<void>? _updates;
   Timer? _timer;
+  int _revision = 0;
+
+  /// Bumped whenever the ranking changes; keys memoised result lists.
+  int get revision => _revision;
+
   Map<String, int> _ranks = const <String, int>{};
   String _query = '';
   int _request = 0;
@@ -42,6 +47,7 @@ final class SemanticSearchController {
     _request += 1;
     _timer?.cancel();
     _ranks = const <String, int>{};
+    _revision += 1;
     if (_disposed ||
         _query.length < 2 ||
         repository is! SemanticClipRepository) {
@@ -57,6 +63,7 @@ final class SemanticSearchController {
       try {
         final ids = await semantic.semanticSearchIds(value);
         if (_disposed || request != _request || value != _query) return;
+        _revision += 1;
         _ranks = <String, int>{
           for (final (index, id) in ids.indexed) id: index,
         };

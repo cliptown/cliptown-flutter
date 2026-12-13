@@ -13,6 +13,9 @@ void main() {
     () async {
       final store = await createDemoStore();
       await store.setTags('security-notes', <String>{'ops'});
+      final positionBefore = store.visibleClips.indexWhere(
+        (clip) => clip.id == 'security-notes',
+      );
       await store.editText('security-notes', 'https://cliptown.dev/docs');
       final edited = store.itemById('security-notes');
       expect(edited.text, 'https://cliptown.dev/docs');
@@ -20,9 +23,9 @@ void main() {
       expect(edited.tags, <String>{'ops'});
       expect(edited.title, 'Security notes', reason: 'user titles are kept');
       expect(
-        store.visibleClips[1].id,
-        'security-notes',
-        reason: 'edit counts as use',
+        store.visibleClips.indexWhere((clip) => clip.id == 'security-notes'),
+        positionBefore,
+        reason: 'editing never moves the row',
       );
     },
   );
@@ -122,7 +125,9 @@ void main() {
     expect(store.clips.single.id, first.item!.id);
     expect(store.clips.single.pinned, isTrue);
     expect(store.clips.single.collection, 'Research');
-    expect(store.clips.single.createdAt, now);
+    // Re-copying never moves the row: capture time stays, use time moves.
+    expect(store.clips.single.createdAt, DateTime.utc(2026, 8, 22, 13));
+    expect(store.clips.single.lastUsedAt, now);
   });
 
   test('likely secrets are rejected before repository persistence', () async {

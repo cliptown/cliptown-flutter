@@ -59,3 +59,35 @@ String trayShortcutLabel({required bool isMacOS}) => isMacOS ? '⌥O' : 'Alt+O';
 
 String dismissShortcutLabel({required bool isMacOS}) =>
     isMacOS ? '⌥X' : 'Alt+X';
+
+/// Control+Shift+V (system-wide): the quick-paste panel of the five most
+/// recent clips (item 5). On macOS this is Control, not Command, so it does
+/// not collide with ⌘⇧V "paste and match style".
+const String quickPasteHotKeyIdentifier = 'cliptown.quick_paste';
+
+HotKey desktopQuickPasteHotKey() => HotKey(
+  identifier: quickPasteHotKeyIdentifier,
+  key: PhysicalKeyboardKey.keyV,
+  modifiers: const <HotKeyModifier>[
+    HotKeyModifier.control,
+    HotKeyModifier.shift,
+  ],
+  scope: HotKeyScope.system,
+);
+
+/// The ordinary paste shortcut (⌘V on macOS, Ctrl+V elsewhere). Held only
+/// while a clip from another machine is waiting (item 6), and released as
+/// soon as it fires once, so ordinary pasting is otherwise untouched.
+const String surprisePasteHotKeyIdentifier = 'cliptown.surprise_paste';
+
+HotKey desktopSurprisePasteHotKey({required bool isMacOS}) => HotKey(
+  identifier: surprisePasteHotKeyIdentifier,
+  key: PhysicalKeyboardKey.keyV,
+  modifiers: <HotKeyModifier>[
+    isMacOS ? HotKeyModifier.meta : HotKeyModifier.control,
+  ],
+  scope: HotKeyScope.system,
+);
+
+String quickPasteShortcutLabel({required bool isMacOS}) =>
+    isMacOS ? '⌃⇧V' : 'Ctrl+Shift+V';
