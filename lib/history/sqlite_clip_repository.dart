@@ -136,10 +136,7 @@ class SqliteClipRepository
       ...plan.deletedIds,
       ...plan.updated.map((clip) => clip.id),
     ].fold<int>(0, (total, id) => total + _storedClipBytes(database, id));
-    final addedBytes = <ClipItem>[
-      ...plan.inserted,
-      ...plan.updated,
-    ].fold<int>(
+    final addedBytes = <ClipItem>[...plan.inserted, ...plan.updated].fold<int>(
       0,
       (total, clip) => total + utf8.encode(jsonEncode(clip.toJson())).length,
     );
@@ -148,13 +145,11 @@ class SqliteClipRepository
   }
 
   int _storedClipBytes(Database database, String id) =>
-      database
-              .select(
-                'SELECT length(CAST(clip_json AS BLOB)) AS bytes '
-                'FROM clips WHERE clip_id = ?',
-                <Object?>[id],
-              )
-              .single['bytes']
+      database.select(
+            'SELECT length(CAST(clip_json AS BLOB)) AS bytes '
+            'FROM clips WHERE clip_id = ?',
+            <Object?>[id],
+          ).single['bytes']
           as int;
 
   int _serializedHistoryBytes(Database database) =>
