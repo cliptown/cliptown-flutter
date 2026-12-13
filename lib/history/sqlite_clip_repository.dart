@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -14,7 +13,7 @@ import 'clip_item.dart';
 import 'clip_repository.dart';
 import 'encrypted_clip_repository.dart';
 import 'local_embedding.dart';
-import 'storage/storage_lifetime_lock.dart';
+import 'db/connection/sqlite_vault_connection.dart';
 
 const String _databaseKeyName = 'cliptown.clip-history.sqlite.v1.key';
 const int _maxClipCount = 100000;
@@ -38,7 +37,11 @@ class SqliteClipRepository
     this.generateLegacyEmbeddings = true,
     this.maxSerializedHistoryBytes,
     this.useStorageLifetimeLock = false,
-  }) : _keyGenerator = keyGenerator ?? AesGcm.with256bits() {
+  }) : _keyGenerator = keyGenerator ?? AesGcm.with256bits(),
+       _connection = SqliteVaultConnection(
+         path: path,
+         useLifetimeLock: useStorageLifetimeLock,
+       ) {
     final limit = maxSerializedHistoryBytes;
     if (limit != null) RangeError.checkValueInInterval(limit, 1, 1 << 40);
   }
@@ -51,21 +54,7 @@ class SqliteClipRepository
   // Existing oversized vaults remain readable and can shrink.
   final int? maxSerializedHistoryBytes;
   final bool useStorageLifetimeLock;
-  Database? _database;
-  bool _failedOpenHandle = false;
-  StorageLifetimeLock? _lifetimeLock;
-  Future<void> _accessTail = Future<void>.value();
-
-  // Serialize open, use, close and explicit clear within this instance.
-  // Otherwise an asynchronous key lookup can race with a second open or close.
-  Future<T> _serialize<T>(FutureOr<T> Function() action) {
-    final result = _accessTail.then<T>((_) => action());
-    _accessTail = result.then<void>(
-      (_) {},
-      onError: (Object _, StackTrace _) {},
-    );
-    return result;
-  }
+  final SqliteVaultConnection _connection;
 
   final ClipPersistenceState _persistence = ClipPersistenceState();
 
@@ -74,7 +63,7 @@ class SqliteClipRepository
   ClipWriteStats lastWriteStats() => _persistence.lastStats();
 
   @override
-  Future<List<ClipItem>> load() => _serialize(() async {
+  Future<List<ClipItem>> load() => _connection.serialize(() async {
     final database = await _open();
     try {
       // Never label an older read snapshot with a newer external commit.
@@ -99,7 +88,7 @@ class SqliteClipRepository
   });
 
   @override
-  Future<void> save(List<ClipItem> clips) => _serialize(() async {
+  Future<void> save(List<ClipItem> clips) => _connection.serialize(() async {
     if (clips.length > _maxClipCount) {
       throw const ClipRepositoryException('clip count exceeds SQLite limit');
     }
@@ -208,7 +197,7 @@ class SqliteClipRepository
   Future<List<SqliteVectorSearchResult>> vectorSearch(
     String query, {
     int limit = 20,
-  }) => _serialize(() async {
+  }) => _connection.serialize(() async {
     if (limit < 1 || limit > 1000) {
       throw const FormatException('vector search limit is out of bounds');
     }
@@ -249,7 +238,7 @@ class SqliteClipRepository
         .toList(growable: false);
   }
 
-  Future<int> embeddingCount() => _serialize(() async {
+  Future<int> embeddingCount() => _connection.serialize(() async {
     final rows = (await _open()).select(
       'SELECT count(*) AS count FROM clip_embeddings',
     );
@@ -257,46 +246,16 @@ class SqliteClipRepository
   });
 
   @override
-  Future<void> close() => _serialize(() {
-    _closeDatabase();
-    _releaseLifetimeLock();
+  Future<void> close() => _connection.serialize(() {
+    _persistence.invalidate();
+    _connection.close();
   });
 
-  void _closeDatabase() {
-    _database?.close();
-    _database = null;
-    _failedOpenHandle = false;
-    _persistence.invalidate();
-  }
-
-  void _releaseLifetimeLock() {
-    _lifetimeLock?.close();
-    _lifetimeLock = null;
-  }
-
-  void _acquireLifetimeLock() {
-    if (!useStorageLifetimeLock || _lifetimeLock != null) return;
-    final directory = File(path).parent;
-    directory.createSync(recursive: true);
-    _lifetimeLock = StorageLifetimeLock.acquire(directory.path);
-  }
-
   @override
-  Future<void> clear() => _serialize(() async {
+  Future<void> clear() => _connection.serialize(() async {
+    _persistence.invalidate();
     try {
-      _acquireLifetimeLock();
-      _closeDatabase();
-      // Explicit clear keeps the sentinel locked through file and key removal.
-      // Never delete the sentinel itself.
-      try {
-        for (final suffix in <String>['', '-wal', '-shm']) {
-          final file = File('$path$suffix');
-          if (await file.exists()) await file.delete();
-        }
-        await secretStore.delete(_databaseKeyName);
-      } finally {
-        _releaseLifetimeLock();
-      }
+      await _connection.clear(() => secretStore.delete(_databaseKeyName));
     } on Object catch (error) {
       throw ClipRepositoryException(
         'encrypted SQLite vault clear failed',
@@ -306,73 +265,62 @@ class SqliteClipRepository
   });
 
   Future<Database> _open() async {
-    if (_failedOpenHandle) {
-      throw const ClipRepositoryException(
-        'failed SQLite handle must be closed before reopening',
-      );
-    }
-    if (_database case final database?) return database;
-    Database? opened;
     try {
-      _acquireLifetimeLock();
-      final key = await _readOrCreateKey();
-      final file = File(path);
-      await file.parent.create(recursive: true);
-      final database = sqlite3.open(path);
-      opened = database;
-      final keyHex = key
-          .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
-          .join();
-      database.execute("PRAGMA cipher = 'sqlcipher'");
-      database.execute("PRAGMA key = \"x'$keyHex'\"");
-      final cipherVersion = database.select('PRAGMA cipher_version');
-      final multipleCiphers = database.select('PRAGMA cipher');
-      if (cipherVersion.isEmpty && multipleCiphers.isEmpty) {
-        throw const ClipRepositoryException(
-          'SQLite encryption provider is unavailable; refusing plaintext storage',
-        );
-      }
-      database.execute('PRAGMA foreign_keys = ON');
-      database.execute('PRAGMA journal_mode = WAL');
-      database.execute('PRAGMA synchronous = FULL');
-      database.execute('PRAGMA trusted_schema = OFF');
-      database.execute('''
-        CREATE TABLE IF NOT EXISTS clips (
-          clip_id TEXT PRIMARY KEY,
-          kind TEXT NOT NULL,
-          title TEXT NOT NULL,
-          search_text TEXT NOT NULL,
-          clip_json TEXT NOT NULL,
-          sort_timestamp TEXT NOT NULL,
-          pinned INTEGER NOT NULL CHECK (pinned IN (0, 1))
-        ) STRICT
-      ''');
-      database.execute('''
-        CREATE TABLE IF NOT EXISTS clip_embeddings (
-          id INTEGER PRIMARY KEY,
-          clip_id TEXT NOT NULL UNIQUE REFERENCES clips(clip_id) ON DELETE CASCADE,
-          model_id TEXT NOT NULL,
-          dimensions INTEGER NOT NULL,
-          embedding BLOB NOT NULL,
-          created_at TEXT NOT NULL
-        ) STRICT
-      ''');
-      database.select('SELECT count(*) FROM clips');
-      _database = database;
-      return database;
+      return await _connection.open(
+        prepare: _readOrCreateKey,
+        initialize: _configureDatabase,
+      );
+    } on ClipRepositoryException {
+      _persistence.invalidate();
+      rethrow;
     } on Object catch (error) {
-      // Release only after any partially opened SQLite handle is closed.
-      // If close fails, preserve the handle and guard for an explicit close.
-      _database = opened;
-      _failedOpenHandle = opened != null;
-      _closeDatabase();
-      _releaseLifetimeLock();
-      if (error is ClipRepositoryException) rethrow;
+      _persistence.invalidate();
       throw ClipRepositoryException(
         'encrypted SQLite vault could not be opened',
         error,
       );
     }
+  }
+
+  void _configureDatabase(Database database, List<int> key) {
+    final keyHex = key
+        .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
+        .join();
+    database.execute("PRAGMA cipher = 'sqlcipher'");
+    database.execute("PRAGMA key = \"x'$keyHex'\"");
+    final cipherVersion = database.select('PRAGMA cipher_version');
+    final multipleCiphers = database.select('PRAGMA cipher');
+    if (cipherVersion.isEmpty && multipleCiphers.isEmpty) {
+      throw const ClipRepositoryException(
+        'SQLite encryption provider is unavailable; refusing plaintext storage',
+      );
+    }
+    database.execute('PRAGMA foreign_keys = ON');
+    database.execute('PRAGMA journal_mode = WAL');
+    database.execute('PRAGMA synchronous = FULL');
+    database.execute('PRAGMA trusted_schema = OFF');
+    database.execute('''
+      CREATE TABLE IF NOT EXISTS clips (
+        clip_id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        title TEXT NOT NULL,
+        search_text TEXT NOT NULL,
+        clip_json TEXT NOT NULL,
+        sort_timestamp TEXT NOT NULL,
+        pinned INTEGER NOT NULL CHECK (pinned IN (0, 1))
+      ) STRICT
+    ''');
+    database.execute('''
+      CREATE TABLE IF NOT EXISTS clip_embeddings (
+        id INTEGER PRIMARY KEY,
+        clip_id TEXT NOT NULL UNIQUE REFERENCES clips(clip_id) ON DELETE CASCADE,
+        model_id TEXT NOT NULL,
+        dimensions INTEGER NOT NULL,
+        embedding BLOB NOT NULL,
+        created_at TEXT NOT NULL
+      ) STRICT
+    ''');
+    database.select('SELECT count(*) FROM clips');
   }
 
   Future<List<int>> _readOrCreateKey() async {
