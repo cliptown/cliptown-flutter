@@ -815,8 +815,22 @@ class _ClipTownHomeState extends State<ClipTownHome> {
                                           : null,
                                       onSelect: () => setState(() {
                                         _selectedIndex = clipIndex;
-                                        _expandedClipId = clip.id;
+                                        if (stateMachine.state.runtime !=
+                                            AppRuntimeKind.desktop) {
+                                          _expandedClipId = clip.id;
+                                        }
                                       }),
+                                      onExpand:
+                                          stateMachine.state.runtime ==
+                                              AppRuntimeKind.desktop
+                                          ? () => setState(() {
+                                              _selectedIndex = clipIndex;
+                                              _expandedClipId =
+                                                  _expandedClipId == clip.id
+                                                  ? null
+                                                  : clip.id;
+                                            })
+                                          : null,
                                       queued: store.isQueued(clip.id),
                                       onCopy: () => _run(
                                         () => clipboardController.copy(clip),
@@ -1466,6 +1480,7 @@ class _ClipCard extends StatelessWidget {
     required this.now,
     required this.selected,
     required this.onSelect,
+    this.onExpand,
     this.extraHeight = 0,
     this.overflowExtraHeight = 0,
     this.quickCopyLabel,
@@ -1480,6 +1495,7 @@ class _ClipCard extends StatelessWidget {
   final DateTime now;
   final bool selected;
   final VoidCallback onSelect;
+  final VoidCallback? onExpand;
 
   /// Animated extra room while the row is expanded (see _ExpandingRow).
   final double extraHeight;
@@ -1588,6 +1604,13 @@ class _ClipCard extends StatelessWidget {
                   ),
                 ],
               );
+              // Keep double-click recognition away from the nested action
+              // buttons so queue/copy/pin taps commit without a gesture delay.
+              final selectableDetails = GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onDoubleTap: onExpand,
+                child: details,
+              );
               final actions = <Widget>[
                 IconButton(
                   key: Key('copy-${clip.id}'),
@@ -1682,7 +1705,7 @@ class _ClipCard extends StatelessWidget {
                       children: <Widget>[
                         _ClipPreview(clip: clip),
                         const SizedBox(width: 12),
-                        Expanded(child: details),
+                        Expanded(child: selectableDetails),
                       ],
                     ),
                     const SizedBox(height: 4),
@@ -1698,7 +1721,7 @@ class _ClipCard extends StatelessWidget {
                 children: <Widget>[
                   _ClipPreview(clip: clip),
                   const SizedBox(width: 12),
-                  Expanded(child: details),
+                  Expanded(child: selectableDetails),
                   ...actions,
                 ],
               );
