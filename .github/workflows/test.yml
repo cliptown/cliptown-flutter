@@ -66,6 +66,10 @@ jobs:
       - name: Run unit and widget tests with coverage
         working-directory: cliptown-flutter
         run: flutter test --coverage --reporter=expanded
+      - name: Verify incremental persistence at 1k to 100k records
+        timeout-minutes: 18
+        working-directory: cliptown-flutter
+        run: flutter test --dart-define=CLIPTOWN_RUN_SQLITE_BENCH=true test/performance/sqlite_clip_persistence_benchmark_test.dart --reporter=expanded
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: flutter-coverage
