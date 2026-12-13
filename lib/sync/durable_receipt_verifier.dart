@@ -30,7 +30,8 @@ bool _safePositive(Object? value) =>
 
 /// Canonical UTF-8 JSON array, interoperable with the Worker reference.
 /// ASCII-only identifiers avoid ambiguities in escaping and normalization.
-List<int> canonicalDurableClaim(Map<String, Object?> claim) {
+/// Returns null for invalid claims; callers must not sign or verify them.
+List<int>? canonicalDurableClaim(Map<String, Object?> claim) {
   if (claim.length != _fields.length ||
       !_fields.every(claim.containsKey) ||
       ![
@@ -41,7 +42,7 @@ List<int> canonicalDurableClaim(Map<String, Object?> claim) {
       ].every((k) => _matches(claim[k], r'[A-Za-z0-9_.:-]{1,128}')) ||
       !['owner', 'digest'].every((k) => _matches(claim[k], r'[0-9a-f]{64}')) ||
       !['seq', 'bytes', 'until'].every((k) => _safePositive(claim[k]))) {
-    throw const FormatException('invalid durable receipt claim');
+    return null;
   }
   return utf8.encode(
     jsonEncode(<Object?>[
@@ -67,7 +68,8 @@ Future<bool> verifyDurableClaim({
   try {
     final snapshot = Map<String, Object?>.of(claim);
     final canonical = canonicalDurableClaim(snapshot);
-    if (now < 0 ||
+    if (canonical == null ||
+        now < 0 ||
         now > _maxSafeInteger ||
         snapshot['key_id'] != trustedKeyId ||
         snapshot['epoch'] != trustedEpoch ||
