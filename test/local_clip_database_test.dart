@@ -219,7 +219,7 @@ void main() {
       expect(plan.overBudgetWithPinnedOnly, isTrue);
     });
 
-    test('count cap retires oldest first, one at a time', () {
+    test('count cap previews only matching observations, oldest first', () {
       final plan = planRetention(<RetentionCandidate>[
         for (var i = 0; i < 5; i++)
           RetentionCandidate(
@@ -227,10 +227,10 @@ void main() {
             bytes: 1,
             sortAtMs: i,
             pinned: false,
-            backedUpToBoth: false,
+            backedUpToBoth: i == 1 || i == 3,
           ),
       ], const StorageBudget(maxItems: 3, maxBytes: 10 * mb));
-      expect(plan.retirements.map((r) => r.id), <String>['i0', 'i1']);
+      expect(plan.retirements.map((r) => r.id), <String>['i1', 'i3']);
     });
 
     test('soft limit never retires items missing a backup', () {
@@ -254,7 +254,7 @@ void main() {
     });
 
     test(
-      'hard limit falls back to oldest unsynced when nothing is backed up',
+      'hard and count limits preserve unmatched items',
       () {
         final plan = planRetention(const <RetentionCandidate>[
           RetentionCandidate(
@@ -271,12 +271,11 @@ void main() {
             pinned: false,
             backedUpToBoth: false,
           ),
-        ], const StorageBudget(maxItems: 10, maxBytes: 10 * mb));
-        expect(plan.retirements.single.id, 'old');
-        expect(
-          plan.retirements.single.reason,
-          RetirementReason.hardLimitUnsynced,
-        );
+        ], const StorageBudget(maxItems: 1, maxBytes: 10 * mb));
+        expect(plan.isEmpty, isTrue);
+        expect(plan.remainingItems, 2);
+        expect(plan.remainingBytes, 12 * mb);
+        expect(plan.overBudgetWithPinnedOnly, isFalse);
       },
     );
 
@@ -304,6 +303,7 @@ void main() {
         for (final r in plan.retirements) {
           final item = byId[r.id]!;
           expect(item.pinned, isFalse, reason: 'pinned retired');
+          expect(item.backedUpToBoth, isTrue, reason: 'unmatched retired');
           if (r.reason == RetirementReason.softLimitBackedUp) {
             expect(item.backedUpToBoth, isTrue);
             expect(item.bytes, greaterThanOrEqualTo(budget.largeItemBytes));
@@ -311,17 +311,15 @@ void main() {
         }
         final survivors = items.where((item) => !retired.contains(item.id));
         final unpinned = survivors.where((item) => !item.pinned).length;
-        expect(unpinned, lessThanOrEqualTo(budget.maxItems));
+        if (unpinned > budget.maxItems) {
+          expect(
+            survivors.any((item) => !item.pinned && item.backedUpToBoth),
+            isFalse,
+          );
+        }
         final bytes = survivors.fold<int>(0, (sum, item) => sum + item.bytes);
         expect(bytes, plan.remainingBytes);
         if (bytes > budget.maxBytes) {
-          expect(survivors.every((item) => item.pinned), isTrue);
-        }
-        // Minimality: no unsynced item is retired by size while a backed-up
-        // unpinned item survives.
-        if (plan.retirements.any(
-          (r) => r.reason == RetirementReason.hardLimitUnsynced,
-        )) {
           expect(
             survivors.any((item) => !item.pinned && item.backedUpToBoth),
             isFalse,
