@@ -29,56 +29,65 @@ void main() {
     );
   });
 
-  test('verify exact binding and reject changed claims, trust or expiry', () async {
-    final algorithm = Ed25519();
-    final pair = await algorithm.newKeyPair();
-    final publicKey = await pair.extractPublicKey();
-    final other = await (await algorithm.newKeyPair()).extractPublicKey();
-    final signed = await algorithm.sign(
-      canonicalDurableClaim(claim),
-      keyPair: pair,
-    );
-
-    Future<bool> check({
-      Map<String, Object?>? candidate,
-      Map<String, Object?>? expected,
-      SimplePublicKey? key,
-      List<int>? signature,
-      String epoch = 'test-epoch',
-      int now = 999,
-    }) => verifyDurableClaim(
-      claim: candidate ?? claim,
-      signature: signature ?? signed.bytes,
-      expected: expected ?? claim,
-      trustedKeyId: 'test-key',
-      trustedEpoch: epoch,
-      trustedPublicKey: key ?? publicKey,
-      now: now,
-    );
-
-    expect(await check(), isTrue);
-    for (final entry in claim.entries) {
-      final value = entry.value;
-      final changed = value is int
-          ? value + 1
-          : entry.key == 'owner' || entry.key == 'digest'
-          ? 'c' * 64
-          : '${value}-changed';
-      expect(
-        await check(candidate: {...claim, entry.key: changed}),
-        isFalse,
-        reason: entry.key,
+  test(
+    'verify exact binding and reject changed claims, trust or expiry',
+    () async {
+      final algorithm = Ed25519();
+      final pair = await algorithm.newKeyPair();
+      final publicKey = await pair.extractPublicKey();
+      final other = await (await algorithm.newKeyPair()).extractPublicKey();
+      final signed = await algorithm.sign(
+        canonicalDurableClaim(claim),
+        keyPair: pair,
       );
-    }
-    expect(await check(key: other), isFalse);
-    expect(await check(epoch: 'rotated'), isFalse);
-    expect(await check(now: 1000), isFalse);
-    expect(await check(now: -1), isFalse);
-    expect(await check(expected: {...claim, 'seq': 10}), isFalse);
-    expect(await check(candidate: {...claim, 'extra': true}), isFalse);
-    expect(await check(candidate: {...claim, 'seq': 9007199254740992}), isFalse);
-    expect(await check(candidate: {...claim, 'clip': 'test-clip\n'}), isFalse);
-    expect(await check(signature: signed.bytes.sublist(1)), isFalse);
-    expect(await check(signature: List<int>.filled(64, 0)), isFalse);
-  });
+
+      Future<bool> check({
+        Map<String, Object?>? candidate,
+        Map<String, Object?>? expected,
+        SimplePublicKey? key,
+        List<int>? signature,
+        String epoch = 'test-epoch',
+        int now = 999,
+      }) => verifyDurableClaim(
+        claim: candidate ?? claim,
+        signature: signature ?? signed.bytes,
+        expected: expected ?? claim,
+        trustedKeyId: 'test-key',
+        trustedEpoch: epoch,
+        trustedPublicKey: key ?? publicKey,
+        now: now,
+      );
+
+      expect(await check(), isTrue);
+      for (final entry in claim.entries) {
+        final value = entry.value;
+        final changed = value is int
+            ? value + 1
+            : entry.key == 'owner' || entry.key == 'digest'
+            ? 'c' * 64
+            : '${value}-changed';
+        expect(
+          await check(candidate: {...claim, entry.key: changed}),
+          isFalse,
+          reason: entry.key,
+        );
+      }
+      expect(await check(key: other), isFalse);
+      expect(await check(epoch: 'rotated'), isFalse);
+      expect(await check(now: 1000), isFalse);
+      expect(await check(now: -1), isFalse);
+      expect(await check(expected: {...claim, 'seq': 10}), isFalse);
+      expect(await check(candidate: {...claim, 'extra': true}), isFalse);
+      expect(
+        await check(candidate: {...claim, 'seq': 9007199254740992}),
+        isFalse,
+      );
+      expect(
+        await check(candidate: {...claim, 'clip': 'test-clip\n'}),
+        isFalse,
+      );
+      expect(await check(signature: signed.bytes.sublist(1)), isFalse);
+      expect(await check(signature: List<int>.filled(64, 0)), isFalse);
+    },
+  );
 }
