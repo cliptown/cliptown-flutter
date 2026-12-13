@@ -686,6 +686,94 @@ void main() {
     }
     expect(horizontal.offset, greaterThan(0), reason: 'scrolls sideways');
     expect(vertical.offset, greaterThan(0), reason: 'scrolls down');
+    // A 2000-character line wraps: sideways scrolling stops 20% past the
+    // visible width (plus the text's right padding).
+    final sideways = horizontal.position;
+    expect(
+      sideways.maxScrollExtent,
+      lessThanOrEqualTo(sideways.viewportDimension * 0.2 + 1),
+    );
+    expect(
+      sideways.maxScrollExtent,
+      greaterThan(sideways.viewportDimension * 0.15),
+    );
+  });
+
+  testWidgets('the viewer search finds and highlights matches in that clip', (
+    tester,
+  ) async {
+    final store = ClipStore(
+      repository: MemoryClipRepository(
+        seed: <ClipItem>[
+          ClipItem(
+            id: 'top',
+            kind: ClipKind.text,
+            title: 'Note top',
+            text: 'apple elsewhere',
+            createdAt: demoFixtureBase,
+            lastUsedAt: demoFixtureBase,
+          ),
+          ClipItem(
+            id: 'fruit',
+            kind: ClipKind.text,
+            title: 'Note fruit',
+            text: <String>[
+              'Apple pie',
+              ...List<String>.generate(200, (i) => 'filler $i'),
+              'crab apple at the end',
+            ].join('\n'),
+            createdAt: demoFixtureBase.subtract(const Duration(minutes: 1)),
+            lastUsedAt: demoFixtureBase.subtract(const Duration(minutes: 1)),
+          ),
+        ],
+      ),
+      clock: demoClock,
+    );
+    await store.initialize();
+    final h = await _pump(tester, store: store);
+    await click(tester, find.text('Note fruit'));
+    await click(tester, find.text('Note fruit'));
+
+    final search = find.byKey(const Key('clip-viewer-search'));
+    expect(search, findsOneWidget);
+    await tester.enterText(search, 'apple');
+    await tester.pumpAndSettle();
+    String count() => tester
+        .widget<Text>(find.byKey(const Key('clip-viewer-match-count')))
+        .data!;
+    expect(count(), '1 of 2', reason: 'case-insensitive, only this clip');
+
+    List<String> highlighted() {
+      final text = tester.widget<SelectableText>(
+        find.byKey(const Key('clip-viewer-text')),
+      );
+      return <String>[
+        for (final span
+            in (text.textSpan!.children ?? const <InlineSpan>[])
+                .cast<TextSpan>())
+          if (span.style?.backgroundColor != null) span.text!,
+      ];
+    }
+
+    expect(highlighted(), <String>['Apple', 'apple']);
+
+    final vertical = tester
+        .widget<SingleChildScrollView>(
+          find.byKey(const Key('clip-viewer-vertical')),
+        )
+        .controller!;
+    expect(vertical.offset, 0);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(count(), '2 of 2');
+    expect(vertical.offset, greaterThan(0), reason: 'scrolled to the match');
+    expect(h.shell.dismissals, 0, reason: 'Return in the viewer never copies');
+    expect(h.clipboard.lastWritten, isNull);
+
+    await tester.enterText(search, 'zebra');
+    await tester.pumpAndSettle();
+    expect(count(), 'No matches');
+    expect(highlighted(), isEmpty);
   });
 
   testWidgets('Copy in the viewer copies the clip and closes it', (

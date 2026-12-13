@@ -2191,20 +2191,133 @@ class _ClipViewerDialog extends StatefulWidget {
 class _ClipViewerDialogState extends State<_ClipViewerDialog> {
   final ScrollController _vertical = ScrollController();
   final ScrollController _horizontal = ScrollController();
+  final TextEditingController _search = TextEditingController();
+  final FocusNode _searchFocus = FocusNode(debugLabel: 'clip-viewer-search');
+
+  /// Long lines may run this far past the visible width (sideways scroll),
+  /// then they wrap.
+  static const double overscrollFactor = 1.2;
+
+  /// Highlighting thousands of matches would only slow the dialog down.
+  static const int maxMatches = 2000;
+
+  late final String _text = _initialText();
+  List<int> _matches = const <int>[];
+  int _current = 0;
+  double _wrapWidth = 0;
+  TextStyle? _style;
 
   @override
   void dispose() {
     _vertical.dispose();
     _horizontal.dispose();
+    _search.dispose();
+    _searchFocus.dispose();
     super.dispose();
   }
 
-  String get _text {
+  String _initialText() {
     final text = widget.clip.text ?? widget.clip.summary;
     if (text.length <= maxPreviewCharacters) return text;
     final cut = safePreviewCut(text, maxPreviewCharacters);
     return '${text.substring(0, cut)}\n… ${text.length - cut} more characters '
         '(copy the clip to get all of it)';
+  }
+
+  void _onQueryChanged(String query) {
+    final needle = query.toLowerCase();
+    final matches = <int>[];
+    if (needle.isNotEmpty) {
+      final haystack = _text.toLowerCase();
+      var from = 0;
+      while (matches.length < maxMatches) {
+        final at = haystack.indexOf(needle, from);
+        if (at < 0) break;
+        matches.add(at);
+        from = at + needle.length;
+      }
+    }
+    setState(() {
+      _matches = matches;
+      _current = 0;
+    });
+    _revealCurrent();
+  }
+
+  void _step(int delta) {
+    if (_matches.isEmpty) return;
+    setState(() {
+      _current = (_current + delta) % _matches.length;
+      if (_current < 0) _current += _matches.length;
+    });
+    _revealCurrent();
+  }
+
+  TextSpan _span(TextStyle style) {
+    final length = _search.text.length;
+    if (_matches.isEmpty || length == 0) {
+      return TextSpan(text: _text, style: style);
+    }
+    final children = <TextSpan>[];
+    var at = 0;
+    for (final (index, start) in _matches.indexed) {
+      if (start > at) children.add(TextSpan(text: _text.substring(at, start)));
+      final current = index == _current;
+      children.add(
+        TextSpan(
+          text: _text.substring(start, start + length),
+          style: TextStyle(
+            color: Colors.black,
+            backgroundColor: current
+                ? const Color(0xffff9f1c)
+                : const Color(0xfffff176),
+          ),
+        ),
+      );
+      at = start + length;
+    }
+    if (at < _text.length) children.add(TextSpan(text: _text.substring(at)));
+    return TextSpan(style: style, children: children);
+  }
+
+  /// Scrolls (both ways) so the current match is in view.
+  void _revealCurrent() {
+    if (_matches.isEmpty) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final style = _style;
+      if (!mounted ||
+          style == null ||
+          !_vertical.hasClients ||
+          !_horizontal.hasClients) {
+        return;
+      }
+      final start = _matches[_current];
+      final painter = TextPainter(
+        text: TextSpan(text: _text, style: style),
+        textDirection: Directionality.of(context),
+        textScaler: MediaQuery.textScalerOf(context),
+      )..layout(maxWidth: _wrapWidth);
+      final boxes = painter.getBoxesForSelection(
+        TextSelection(
+          baseOffset: start,
+          extentOffset: start + _search.text.length,
+        ),
+      );
+      painter.dispose();
+      if (boxes.isEmpty) return;
+      final box = boxes.first;
+      void reveal(ScrollController controller, double from, double to) {
+        final position = controller.position;
+        final view = position.viewportDimension;
+        final offset = position.pixels;
+        if (from >= offset && to <= offset + view) return;
+        final target = (from - view / 3).clamp(0.0, position.maxScrollExtent);
+        controller.jumpTo(target);
+      }
+
+      reveal(_vertical, box.top, box.bottom);
+      reveal(_horizontal, box.left, box.right);
+    });
   }
 
   @override
@@ -2216,24 +2329,30 @@ class _ClipViewerDialogState extends State<_ClipViewerDialog> {
     final maxWidth = window.width * 0.8;
     final maxHeight = window.height * 0.75;
     const padding = 20.0;
+    const textRightPadding = 16.0;
 
     final style = theme.textTheme.bodyMedium!.merge(
       clip.kind == ClipKind.code
           ? const TextStyle(fontFamily: 'monospace')
           : null,
     );
-    final text = _text;
+    _style = style;
     final image = clip.kind == ClipKind.image && clip.dataBase64 != null;
     // Natural (unwrapped) width of the text decides the dialog width,
     // clamped to 50%..80% of the window.
     final painter = TextPainter(
-      text: TextSpan(text: text, style: style),
+      text: TextSpan(text: _text, style: style),
       textDirection: Directionality.of(context),
       textScaler: MediaQuery.textScalerOf(context),
     )..layout();
-    final natural = painter.width + padding * 2 + 16;
+    final natural = painter.width;
     painter.dispose();
-    final width = image ? maxWidth : natural.clamp(minWidth, maxWidth);
+    final width = image
+        ? maxWidth
+        : (natural + padding * 2 + textRightPadding + 1).clamp(
+            minWidth,
+            maxWidth,
+          );
 
     final Widget body;
     if (image) {
@@ -2245,36 +2364,98 @@ class _ClipViewerDialogState extends State<_ClipViewerDialog> {
         ),
       );
     } else {
-      body = Scrollbar(
-        controller: _vertical,
-        thumbVisibility: true,
-        child: Scrollbar(
-          key: const Key('clip-viewer-horizontal-scrollbar'),
-          controller: _horizontal,
-          thumbVisibility: true,
-          notificationPredicate: (notification) => notification.depth == 1,
-          child: SingleChildScrollView(
-            key: const Key('clip-viewer-vertical'),
+      body = LayoutBuilder(
+        builder: (context, constraints) {
+          final visible = constraints.maxWidth - textRightPadding;
+          // Wrap where the line would run more than 20% past the edge.
+          _wrapWidth = (natural + 1).clamp(0.0, visible * overscrollFactor);
+          return Scrollbar(
             controller: _vertical,
-            primary: false,
-            child: SingleChildScrollView(
-              key: const Key('clip-viewer-horizontal'),
+            thumbVisibility: true,
+            child: Scrollbar(
+              key: const Key('clip-viewer-horizontal-scrollbar'),
               controller: _horizontal,
-              scrollDirection: Axis.horizontal,
-              primary: false,
-              child: Padding(
-                padding: const EdgeInsets.only(right: 16, bottom: 16),
-                child: SelectableText(
-                  text,
-                  key: const Key('clip-viewer-text'),
-                  style: style,
+              thumbVisibility: true,
+              notificationPredicate: (notification) => notification.depth == 1,
+              child: SingleChildScrollView(
+                key: const Key('clip-viewer-vertical'),
+                controller: _vertical,
+                primary: false,
+                child: SingleChildScrollView(
+                  key: const Key('clip-viewer-horizontal'),
+                  controller: _horizontal,
+                  scrollDirection: Axis.horizontal,
+                  primary: false,
+                  child: Padding(
+                    padding: const EdgeInsets.only(
+                      right: textRightPadding,
+                      bottom: 16,
+                    ),
+                    child: SizedBox(
+                      width: _wrapWidth,
+                      child: SelectableText.rich(
+                        _span(style),
+                        key: const Key('clip-viewer-text'),
+                      ),
+                    ),
+                  ),
                 ),
               ),
             ),
-          ),
-        ),
+          );
+        },
       );
     }
+
+    final query = _search.text;
+    final searchBar = CallbackShortcuts(
+      bindings: <ShortcutActivator, VoidCallback>{
+        const SingleActivator(LogicalKeyboardKey.enter): () => _step(1),
+        const SingleActivator(LogicalKeyboardKey.enter, shift: true): () =>
+            _step(-1),
+        const SingleActivator(LogicalKeyboardKey.arrowDown): () => _step(1),
+        const SingleActivator(LogicalKeyboardKey.arrowUp): () => _step(-1),
+      },
+      child: TextField(
+        key: const Key('clip-viewer-search'),
+        controller: _search,
+        focusNode: _searchFocus,
+        autofocus: true,
+        onChanged: _onQueryChanged,
+        decoration: InputDecoration(
+          isDense: true,
+          prefixIcon: const Icon(Icons.search, size: 20),
+          hintText: 'Find in this clip',
+          suffixIcon: query.isEmpty
+              ? null
+              : Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Text(
+                      _matches.isEmpty
+                          ? 'No matches'
+                          : '${_current + 1} of ${_matches.length}'
+                                '${_matches.length >= maxMatches ? '+' : ''}',
+                      key: const Key('clip-viewer-match-count'),
+                      style: theme.textTheme.bodySmall,
+                    ),
+                    IconButton(
+                      key: const Key('clip-viewer-previous'),
+                      tooltip: 'Previous match (Shift+Return)',
+                      icon: const Icon(Icons.keyboard_arrow_up),
+                      onPressed: _matches.isEmpty ? null : () => _step(-1),
+                    ),
+                    IconButton(
+                      key: const Key('clip-viewer-next'),
+                      tooltip: 'Next match (Return)',
+                      icon: const Icon(Icons.keyboard_arrow_down),
+                      onPressed: _matches.isEmpty ? null : () => _step(1),
+                    ),
+                  ],
+                ),
+        ),
+      ),
+    );
 
     return Dialog(
       key: const Key('clip-viewer'),
@@ -2330,7 +2511,8 @@ class _ClipViewerDialogState extends State<_ClipViewerDialog> {
                   ),
                 ],
               ),
-              const SizedBox(height: 8),
+              if (!image) ...<Widget>[const SizedBox(height: 8), searchBar],
+              const SizedBox(height: 10),
               Flexible(child: body),
             ],
           ),
