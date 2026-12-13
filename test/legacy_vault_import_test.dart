@@ -54,7 +54,11 @@ void main() {
       secretStore: secrets,
       generateLegacyEmbeddings: false,
     );
-    await legacy.save(<ClipItem>[for (var i = 0; i < count; i++) _clip(i)]);
+    try {
+      await legacy.save(<ClipItem>[for (var i = 0; i < count; i++) _clip(i)]);
+    } finally {
+      await legacy.close();
+    }
   }
 
   test(
