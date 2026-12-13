@@ -250,8 +250,15 @@ class _ClipTownHomeState extends State<ClipTownHome> {
   final Map<String, GlobalKey> _rowKeys = <String, GlobalKey>{};
   String? _expandedClipId;
 
-  GlobalKey _rowKeyFor(String id) =>
-      _rowKeys.putIfAbsent(id, () => GlobalKey(debugLabel: 'clip-row'));
+  GlobalKey _rowKeyFor(String id) => _rowKeys.putIfAbsent(id, () {
+    final key = GlobalKey(debugLabel: 'clip-row');
+    _rowIds[key] = id;
+    return key;
+  });
+
+  final Expando<String> _rowIds = Expando<String>('clip-row-id');
+
+  String? _rowIdForKey(Key key) => key is GlobalKey ? _rowIds[key] : null;
 
   void _collapseRow(String id) {
     if (_expandedClipId == id) setState(() => _expandedClipId = null);
@@ -746,9 +753,11 @@ class _ClipTownHomeState extends State<ClipTownHome> {
     final clips = localWorkAllowed ? store.visibleClips : const <ClipItem>[];
     _visibleClips = clips;
     // Forget keys of rows that are no longer in the list.
-    final visibleIds = <String>{for (final clip in clips) clip.id};
-    _rowKeys.removeWhere((id, _) => !visibleIds.contains(id));
-    if (_expandedClipId case final id? when !visibleIds.contains(id)) {
+    final indexById = <String, int>{
+      for (final (index, clip) in clips.indexed) clip.id: index,
+    };
+    _rowKeys.removeWhere((id, _) => !indexById.containsKey(id));
+    if (_expandedClipId case final id? when !indexById.containsKey(id)) {
       _expandedClipId = null;
     }
     final selectedIndex = clips.isEmpty
@@ -837,66 +846,85 @@ class _ClipTownHomeState extends State<ClipTownHome> {
                         padding: const EdgeInsets.only(bottom: 88),
                         sliver: SliverList(
                           key: const Key('clip-history-list'),
-                          delegate: SliverChildBuilderDelegate((
-                            context,
-                            index,
-                          ) {
-                            if (index.isOdd) return const SizedBox(height: 8);
-                            final clipIndex = index ~/ 2;
-                            final clip = clips[clipIndex];
-                            final selected = clipIndex == selectedIndex;
-                            final queued = queuedIds.contains(clip.id);
-                            final quickCopyLabel = clipIndex < 9
-                                ? '${_isApple ? '⌘' : 'Ctrl+'}${clipIndex + 1}'
-                                : null;
-                            return _ExpandingRow(
-                              key: _rowKeyFor(clip.id),
-                              expanded: clip.id == _expandedClipId,
-                              onCollapse: () => _collapseRow(clip.id),
-                              // Item 9: a row whose inputs did not change
-                              // reuses its widget, so a change to one clip
-                              // rebuilds one row, not the whole list.
-                              memoKey: (
-                                clip,
-                                clipIndex,
-                                selected,
-                                queued,
-                                now.millisecondsSinceEpoch,
-                              ),
-                              builder: (context, expansion) => _ClipCard(
-                                clip: clip,
-                                now: now,
-                                selected: selected,
-                                expansion: expansion,
-                                quickCopyLabel: quickCopyLabel,
-                                // Item 7: a click selects; a click on the
-                                // selected row expands (or shrinks) it. A
-                                // double-click is exactly select + expand,
-                                // with no double-tap recogniser delaying
-                                // single clicks or the row's own buttons.
-                                onSelect: () => setState(() {
-                                  if (selected) {
-                                    _expandedClipId = _expandedClipId == clip.id
-                                        ? null
-                                        : clip.id;
-                                  } else {
-                                    _selectedIndex = clipIndex;
-                                  }
-                                }),
-                                queued: queued,
-                                onCopy: () =>
-                                    _run(() => clipboardController.copy(clip)),
-                                onToggleQueued: () => _runLocal(
-                                  () => store.toggleQueued(clip.id),
+                          delegate: SliverChildBuilderDelegate(
+                            // With 1000s of rows only those in frame are
+                            // built. When an item arrives at the top, this
+                            // maps each existing row to its new index so its
+                            // element (and memoised widget) is kept instead
+                            // of rebuilt.
+                            findChildIndexCallback: (key) {
+                              final id = _rowIdForKey(key);
+                              final index = id == null ? null : indexById[id];
+                              return index == null ? null : index * 2;
+                            },
+                            (context, index) {
+                              if (index.isOdd) return const SizedBox(height: 8);
+                              final clipIndex = index ~/ 2;
+                              final clip = clips[clipIndex];
+                              final selected = clipIndex == selectedIndex;
+                              final queued = queuedIds.contains(clip.id);
+                              final quickCopyLabel = clipIndex < 9
+                                  ? '${_isApple ? '⌘' : 'Ctrl+'}${clipIndex + 1}'
+                                  : null;
+                              return _ExpandingRow(
+                                key: _rowKeyFor(clip.id),
+                                expanded: clip.id == _expandedClipId,
+                                onCollapse: () => _collapseRow(clip.id),
+                                // Item 9: a row whose inputs did not change
+                                // reuses its widget, so a change to one clip
+                                // rebuilds one row, not the whole list.
+                                // Not the absolute index: an insert above
+                                // would otherwise rebuild every visible row.
+                                memoKey: (
+                                  clip,
+                                  quickCopyLabel,
+                                  selected,
+                                  queued,
+                                  now.millisecondsSinceEpoch,
                                 ),
-                                onTogglePinned: () => _runLocal(
-                                  () => store.togglePinned(clip.id),
+                                builder: (context, expansion) => _ClipCard(
+                                  clip: clip,
+                                  now: now,
+                                  selected: selected,
+                                  expansion: expansion,
+                                  quickCopyLabel: quickCopyLabel,
+                                  // Item 7: a click selects; a click on the
+                                  // selected row expands (or shrinks) it. A
+                                  // double-click is exactly select + expand,
+                                  // with no double-tap recogniser delaying
+                                  // single clicks or the row's own buttons.
+                                  onSelect: () => setState(() {
+                                    if (selected) {
+                                      _expandedClipId =
+                                          _expandedClipId == clip.id
+                                          ? null
+                                          : clip.id;
+                                    } else {
+                                      // Resolved at tap time: a memoised row
+                                      // may have moved since it was built.
+                                      final index = _visibleClips.indexWhere(
+                                        (item) => item.id == clip.id,
+                                      );
+                                      if (index >= 0) _selectedIndex = index;
+                                    }
+                                  }),
+                                  queued: queued,
+                                  onCopy: () => _run(
+                                    () => clipboardController.copy(clip),
+                                  ),
+                                  onToggleQueued: () => _runLocal(
+                                    () => store.toggleQueued(clip.id),
+                                  ),
+                                  onTogglePinned: () => _runLocal(
+                                    () => store.togglePinned(clip.id),
+                                  ),
+                                  onAction: (action) =>
+                                      _handleClipAction(clip, action),
                                 ),
-                                onAction: (action) =>
-                                    _handleClipAction(clip, action),
-                              ),
-                            );
-                          }, childCount: clips.length * 2 - 1),
+                              );
+                            },
+                            childCount: clips.length * 2 - 1,
+                          ),
                         ),
                       ),
                   ],

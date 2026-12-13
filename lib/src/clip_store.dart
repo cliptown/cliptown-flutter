@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:rxdart/rxdart.dart';
 
 import '../history/cache/semantic_search_controller.dart';
 import '../history/capture_policy.dart';
@@ -10,6 +11,8 @@ import '../history/clip_repository.dart';
 import '../history/clipboard_snapshot.dart';
 import '../history/storage/eviction_planner.dart';
 import '../history/storage/local_clip_database.dart';
+import '../history/feed/clip_feed.dart';
+import '../history/feed/search_pipeline.dart';
 import '../history/text_dedupe.dart';
 import 'clip_store_types.dart';
 
@@ -42,7 +45,6 @@ class ClipStore extends ChangeNotifier {
   (int, String, bool, ClipKind?, String?, int)? _visibleKey;
   List<ClipItem> _visibleMemo = const <ClipItem>[];
   List<ClipItem> _searchExtras = const <ClipItem>[];
-  int _searchGeneration = 0;
 
   int _maxStorageBytes = StorageBudget.defaultMaxBytes;
 
@@ -229,22 +231,132 @@ class ClipStore extends ChangeNotifier {
     if (_query == value) return;
     _query = value;
     _semanticSearch.setQuery(value);
-    _searchExtras = const <ClipItem>[];
-    final generation = ++_searchGeneration;
-    final repository = _repository;
-    if (value.trim().isNotEmpty && repository is FullTextClipSearch) {
-      // Older items that are not in memory are found through FTS5.
-      unawaited(
-        (repository as FullTextClipSearch).fullTextSearch(value).then((hits) {
-          if (generation != _searchGeneration) return;
-          _searchExtras = hits;
-          _revision += 1;
-          notifyListeners();
-        }, onError: (Object _) {}),
-      );
+    if (value.trim() != _searchedQuery) {
+      _searchedQuery = value.trim();
+      _searchExtras = const <ClipItem>[];
+      _searchSubscription ??= searchPipeline(
+        _queries.stream,
+        () => <SearchBackend>[
+          if (_repository case final FullTextClipSearch fts)
+            // Older items that are not in memory are found through FTS5.
+            SearchBackend(
+              name: 'fts',
+              search: (query) async =>
+                  SearchHits.fromItems(await fts.fullTextSearch(query)),
+            ),
+          ..._searchBackends,
+        ],
+      ).listen(_onSearchOutcome);
+      _queries.add(value);
     }
     notifyListeners();
   }
+
+  // Item 9 (RxDart): queries flow through a switchMap pipeline, so a newer
+  // query cancels an older one's pending (and slow remote) searches.
+  final PublishSubject<String> _queries = PublishSubject<String>();
+  StreamSubscription<SearchOutcome>? _searchSubscription;
+  String _searchedQuery = '';
+  final List<SearchBackend> _searchBackends = <SearchBackend>[];
+
+  /// Adds a search source (e.g. a D1/Neon index) whose hits for items not
+  /// in memory are shown alongside local ones.
+  void addSearchBackend(SearchBackend backend) {
+    _searchBackends.add(backend);
+  }
+
+  void _onSearchOutcome(SearchOutcome outcome) {
+    if (outcome.query != _searchedQuery || outcome.query.isEmpty) return;
+    _searchExtras = List<ClipItem>.unmodifiable(outcome.items.values);
+    _revision += 1;
+    notifyListeners();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Feed source (RxDart): this store's window as ClipSourceEvents.
+
+  final PublishSubject<ClipSourceEvent> _localEvents =
+      PublishSubject<ClipSourceEvent>(sync: true);
+  Map<String, ClipItem>? _published;
+  int _publishedRevision = -1;
+
+  /// The in-memory history as a [ClipFeed] source: a reset with the current
+  /// window for each new listener, then only what changed (by identity),
+  /// once per revision. Costs nothing while nobody listens.
+  late final Stream<ClipSourceEvent> localEvents = Rx.defer(() {
+    _published = <String, ClipItem>{for (final clip in _clips) clip.id: clip};
+    _publishedRevision = _revision;
+    return _localEvents.stream.startWith(
+      ClipSourceReset(ClipOrigin.memory, List<ClipItem>.of(_clips)),
+    );
+  }, reusable: true);
+
+  void _publishLocal() {
+    final published = _published;
+    if (published == null || _publishedRevision == _revision) return;
+    if (!_localEvents.hasListener) {
+      _published = null;
+      return;
+    }
+    _publishedRevision = _revision;
+    final previous = Map<String, ClipItem>.of(published);
+    final upserts = <ClipItem>[];
+    for (final clip in _clips) {
+      if (!identical(previous.remove(clip.id), clip)) {
+        upserts.add(clip);
+        published[clip.id] = clip;
+      }
+    }
+    previous.keys.forEach(published.remove);
+    if (previous.isNotEmpty) {
+      _localEvents.add(
+        ClipSourceRemove(ClipOrigin.memory, previous.keys.toSet()),
+      );
+    }
+    if (upserts.isNotEmpty) {
+      _localEvents.add(ClipSourceUpsert(ClipOrigin.memory, upserts));
+    }
+  }
+
+  @override
+  void notifyListeners() {
+    _publishLocal();
+    super.notifyListeners();
+  }
+
+  /// Adds clips that arrived from another device or the cloud, keeping
+  /// their ids and capture times (so they slot into place rather than jump
+  /// to the top). Clips already here, by id or content, are skipped.
+  /// Returns the ids added.
+  Future<List<String>> ingestRemote(
+    List<ClipItem> items, {
+    String? statusMessage,
+  }) => _enqueue(() async {
+    if (_vaultLocked || items.isEmpty) return const <String>[];
+    final ids = <String>{for (final clip in _clips) clip.id};
+    final keys = <String>{
+      for (final clip in _clips) ClipFeedReducer.contentKey(clip),
+    };
+    final added = <ClipItem>[];
+    for (final item in items) {
+      final key = ClipFeedReducer.contentKey(item);
+      if (ids.contains(item.id) || keys.contains(key)) continue;
+      try {
+        item.validate();
+      } on Object {
+        continue;
+      }
+      ids.add(item.id);
+      keys.add(key);
+      added.add(item);
+    }
+    if (added.isEmpty) return const <String>[];
+    await _commit(() {
+      _clips.addAll(added);
+      if (statusMessage != null) _statusMessage = statusMessage;
+    });
+    return <String>[for (final item in added) item.id];
+  });
 
   void setPinnedOnly(bool value) {
     if (_pinnedOnly == value) return;
@@ -800,6 +912,9 @@ class ClipStore extends ChangeNotifier {
   @override
   void dispose() {
     _semanticSearch.dispose();
+    unawaited(_searchSubscription?.cancel());
+    unawaited(_queries.close());
+    unawaited(_localEvents.close());
     if (_repository case final ClosableClipRepository closable) {
       unawaited(closable.close());
     }

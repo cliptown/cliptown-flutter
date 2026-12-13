@@ -13,6 +13,7 @@ import '../desktop/linux_desktop_entry.dart';
 import '../history/clip_item.dart';
 import '../history/clip_repository.dart';
 import '../history/text_dedupe_worker.dart';
+import '../history/feed/local_feed.dart';
 import '../history/storage/local_clip_database.dart';
 import '../history/storage/legacy_import_runner.dart';
 import '../history/minilm_semantic_clip_repository.dart';
@@ -40,7 +41,12 @@ final class ClipTownStartupResources {
     this.memoryGuard,
     this.settingsServices,
     this.embeddingCoordinator,
+    this.localFeed,
   });
+
+  /// Merges local history with remote sources (Bluetooth, D1, Neon) via
+  /// RxDart and ingests what only exists remotely.
+  final LocalFeed? localFeed;
 
   /// Settings storage and hooks for the Settings page (item 12).
   final SettingsServices? settingsServices;
@@ -63,6 +69,7 @@ final class ClipTownStartupResources {
   final TextDedupeWorker? textDedupeWorker;
 
   void disposeFlutterOwned() {
+    unawaited(localFeed?.dispose());
     memoryGuard?.dispose();
     embeddingCoordinator?.dispose();
     unawaited(textDedupeWorker?.dispose());
@@ -71,6 +78,7 @@ final class ClipTownStartupResources {
   }
 
   Future<void> disposeAll() async {
+    await localFeed?.dispose();
     memoryGuard?.dispose();
     embeddingCoordinator?.dispose();
     await textDedupeWorker?.dispose();
@@ -164,6 +172,7 @@ Future<ClipTownStartupResources> bootstrapClipTownRuntime({
     await clipboardController.initialize();
     final textDedupeWorker = TextDedupeWorker(store)..start();
     final memoryGuard = MemoryGuard(store: store)..start();
+    final localFeed = LocalFeed(store);
     final semantic = repository;
     final embeddingCoordinator =
         localDatabase != null && semantic is MiniLmSemanticClipRepository
@@ -207,6 +216,7 @@ Future<ClipTownStartupResources> bootstrapClipTownRuntime({
     }
 
     return ClipTownStartupResources(
+      localFeed: localFeed,
       textDedupeWorker: textDedupeWorker,
       memoryGuard: memoryGuard,
       settingsServices: settingsServices,
