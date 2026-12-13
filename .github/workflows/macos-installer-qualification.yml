@@ -5,7 +5,7 @@ on:
       - 'scripts/**'
       - '.github/workflows/macos-installer-qualification.yml'
   push:
-    branches: [fix/macos-installer-xcode-preflight]
+    branches: [fix/macos-installer-current-main-20261213]
   workflow_dispatch:
 permissions:
   contents: read
@@ -16,6 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Syntax and mocked Xcode failure paths
         shell: bash
@@ -44,10 +45,12 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
           path: cliptown-flutter
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
           repository: cliptown/cliptown-interfaces
           ref: e4e957b5372dc363fe6a52559c8959f0de781efb
