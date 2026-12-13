@@ -987,4 +987,21 @@ void main() {
       findsOneWidget,
     );
   });
+
+  testWidgets(
+    'no "Capture ready" line; filters sit left of search in one row',
+    (tester) async {
+      await _pump(tester);
+      expect(find.text('Capture ready'), findsNothing);
+      expect(find.byKey(const Key('capture-toggle')), findsOneWidget);
+
+      final search = tester.getRect(find.byKey(const Key('clip-search')));
+      final pinned = tester.getRect(find.byKey(const Key('pinned-only')));
+      final kinds = tester.getRect(find.byKey(const Key('kind-filter')));
+      expect(pinned.right, lessThanOrEqualTo(search.left));
+      expect(kinds.right, lessThanOrEqualTo(search.left));
+      expect(pinned.center.dy, closeTo(search.center.dy, 12));
+      expect(kinds.center.dy, closeTo(search.center.dy, 12));
+    },
+  );
 }

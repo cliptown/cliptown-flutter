@@ -782,26 +782,27 @@ class _ClipTownHomeState extends State<ClipTownHome> {
       wall.minute,
     );
     final queuedIds = store.queuedIds.toSet();
-    final header = Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        // The tagline lives in the app bar next to the logo (see _AppTitle).
-        _StatusBanner(
-          // Persistent state only; one-off results ("Existing item moved to
-          // the top", "Copied") are shown as toasts (see _showStatusToast).
-          message:
-              clipboardController.errorMessage ??
-              (!localWorkAllowed
-                  ? 'Local history could not be opened. Capture remains off.'
-                  : stateMachine.state.permitsCaptureWork
-                  ? 'Capture ready'
-                  : 'Capture paused — existing history remains searchable'),
-          isError:
-              !localWorkAllowed || clipboardController.errorMessage != null,
-        ),
-        const SizedBox(height: 10),
-      ],
-    );
+    // The capture switch already shows on/paused, so the status line appears
+    // only when something needs attention (an error, or capture is switched
+    // on but blocked). The tagline lives in the app bar (see _AppTitle).
+    final statusMessage =
+        clipboardController.errorMessage ??
+        (!localWorkAllowed
+            ? 'Local history could not be opened. Capture remains off.'
+            : stateMachine.state.captureRequested &&
+                  !stateMachine.state.permitsCaptureWork
+            ? 'Capture paused — existing history remains searchable'
+            : null);
+    final header = statusMessage == null
+        ? const SizedBox.shrink()
+        : Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: _StatusBanner(
+              message: statusMessage,
+              isError:
+                  !localWorkAllowed || clipboardController.errorMessage != null,
+            ),
+          );
     // Headline, status, capture bar, search and filters stay pinned above
     // the list, in that order. Inside the scroll view
     // the search field was unmounted when scrolled away and, on refocus
@@ -814,9 +815,7 @@ class _ClipTownHomeState extends State<ClipTownHome> {
         header,
         _buildCaptureBar(),
         const SizedBox(height: 10),
-        _buildSearch(),
-        const SizedBox(height: 10),
-        _buildFilters(),
+        _buildSearchAndFilters(),
         if (store.queueLength > 0) ...<Widget>[
           const SizedBox(height: 10),
           _buildQueueBar(),
@@ -945,6 +944,32 @@ class _ClipTownHomeState extends State<ClipTownHome> {
     );
   }
 
+  /// Filters (Pinned only, All types, collections) on the left and search on
+  /// the right, in one row; stacked when the window is too narrow.
+  Widget _buildSearchAndFilters() {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth < 640) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              _buildFilters(),
+              const SizedBox(height: 10),
+              _buildSearch(),
+            ],
+          );
+        }
+        return Row(
+          children: <Widget>[
+            _buildFilters(),
+            const SizedBox(width: 16),
+            Expanded(child: _buildSearch()),
+          ],
+        );
+      },
+    );
+  }
+
   Widget _buildSearch() {
     return TextField(
       key: const Key('clip-search'),
@@ -1047,7 +1072,7 @@ class _ClipTownHomeState extends State<ClipTownHome> {
             Tooltip(
               message: stateMachine.state.captureRequested
                   ? 'Capture is on: everything you copy is saved to your '
-                        'encrypted history (likely secrets are skipped). '
+                        'local history (likely secrets are skipped). '
                         'Switch off to pause.'
                   : 'Capture is paused: nothing you copy is saved. Existing '
                         'history stays searchable. Switch on to resume.',
