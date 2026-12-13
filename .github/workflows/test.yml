@@ -110,6 +110,38 @@ jobs:
             libsecret-1-dev \
             libkeybinder-3.0-dev \
             libayatana-appindicator3-dev
+      - name: Ensure Windows Flutter ZIP extraction is available
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if command -v unzip >/dev/null 2>&1; then
+            exit 0
+          fi
+          # The pinned Flutter action invokes unzip -q -o ARCHIVE -d DIRECTORY.
+          # Windows' system bsdtar supports ZIP without installing another package.
+          system_tar="$(cygpath -u "$SYSTEMROOT")/System32/tar.exe"
+          test -x "$system_tar"
+          shim="$RUNNER_TEMP/cliptown-sdk-extract"
+          mkdir -p "$shim"
+          cat > "$shim/unzip" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          if [[ "$#" != 5 || "$1" != -q || "$2" != -o || "$4" != -d ]]; then
+            echo 'Unsupported Flutter ZIP extraction arguments' >&2
+            exit 2
+          fi
+          system_tar="$(cygpath -u "$SYSTEMROOT")/System32/tar.exe"
+          exec "$system_tar" -xf "$(cygpath -w "$3")" -C "$(cygpath -w "$5")"
+          SH
+          chmod +x "$shim/unzip"
+          # Check the actual command shape on a disposable ZIP before SDK setup.
+          mkdir -p "$shim/input" "$shim/output"
+          printf 'cliptown-zip-probe\n' > "$shim/input/marker.txt"
+          "$system_tar" -a -cf "$(cygpath -w "$shim/probe.zip")" -C "$(cygpath -w "$shim/input")" marker.txt
+          "$shim/unzip" -q -o "$shim/probe.zip" -d "$shim/output"
+          cmp "$shim/input/marker.txt" "$shim/output/marker.txt"
+          cygpath -w "$shim" >> "$GITHUB_PATH"
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
         with:
           flutter-version: '3.44.2'
