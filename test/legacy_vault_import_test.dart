@@ -61,7 +61,10 @@ void main() {
     'imports every row newest first across pages and keeps the file',
     () async {
       await writeLegacy(450);
+      final original = File('${dir.path}/$legacySqliteFileName');
+      final originalBytes = original.readAsBytesSync();
       final target = LocalClipDatabase.memory();
+      addTearDown(target.close);
       final result = await LegacyVaultImporter(
         directory: dir.path,
         target: target,
@@ -74,12 +77,14 @@ void main() {
       expect(loaded.length, 450);
       expect(loaded.first.id, 'legacy-0', reason: 'pinned first');
       expect(loaded[1].id, 'legacy-449');
-      expect(File('${dir.path}/$legacySqliteFileName').existsSync(), isFalse);
+      expect(original.existsSync(), isTrue);
+      expect(original.readAsBytesSync(), originalBytes);
       expect(
         File('${dir.path}/$legacySqliteFileName$importedSuffix').existsSync(),
-        isTrue,
+        isFalse,
       );
-      // A second run finds nothing to do and never touches the Keychain.
+      expect(target.meta('legacy_import_status'), 'staged_unverified');
+      // A second automatic run does not repeat the staging pass or prompt.
       final readsBefore = secrets.reads;
       final again = await LegacyVaultImporter(
         directory: dir.path,
@@ -96,7 +101,10 @@ void main() {
     'import stops at the item budget, keeping the newest and pinned',
     () async {
       await writeLegacy(50);
+      final original = File('${dir.path}/$legacySqliteFileName');
+      final originalBytes = original.readAsBytesSync();
       final target = LocalClipDatabase.memory();
+      addTearDown(target.close);
       final result = await LegacyVaultImporter(
         directory: dir.path,
         target: target,
@@ -108,6 +116,23 @@ void main() {
       expect(ids, contains('legacy-0'));
       expect(ids, contains('legacy-49'));
       expect(ids, isNot(contains('legacy-20')));
+      expect(result.skipped, 39);
+      expect(original.readAsBytesSync(), originalBytes);
+      expect(
+        File('${dir.path}/$legacySqliteFileName$importedSuffix').existsSync(),
+        isFalse,
+      );
+      expect(result.userMessage, contains('migration is not verified'));
+      // Explicit retry with a larger budget can recover previously skipped rows.
+      final retry = await LegacyVaultImporter(
+        directory: dir.path,
+        target: target,
+        secretStore: secrets,
+        budget: const StorageBudget(maxItems: 100),
+      ).run(force: true);
+      expect(retry.imported, 39);
+      expect(await target.load(), hasLength(50));
+      expect(original.readAsBytesSync(), originalBytes);
     },
   );
 
